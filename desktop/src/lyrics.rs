@@ -25,6 +25,26 @@ impl Line {
         }
         (self.text.len(), self.text.len(), 1.0)
     }
+
+    /// This line in other letters, each word sung while its original is. `marks`: ends in this text, and in the new one.
+    pub fn respelled(&self, text: &str, marks: &[(usize, usize)]) -> Line {
+        let when = |byte: usize, begins: bool| {
+            let mut start = 0;
+            for &(from, to, end) in &self.words {
+                if byte < end || !begins && byte == end { return from + to.saturating_sub(from).mul_f32(byte.saturating_sub(start) as f32 / (end - start).max(1) as f32) }
+                start = end;
+            }
+            self.words.last().map_or(Duration::ZERO, |w| w.1)
+        };
+        let (mut here, mut there, mut words) = (0, 0, vec![]);
+        for &(old, new) in marks.iter().filter(|_| !self.words.is_empty()) {
+            if old < here || new <= there || !text.is_char_boundary(new) { continue }
+            let from = when(here, true);
+            words.push((from, when(old, false).max(from), new));
+            (here, there) = (old, new);
+        }
+        Line { at: self.at, text: text.into(), words }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Lyrics {
@@ -220,6 +240,16 @@ mod tests {
         let sung = |ms| l.sung(Duration::from_millis(ms));
         assert_eq!([sung(0), sung(1500), sung(2000), sung(3000), sung(9000)], [(0, 0, 0.0), (0, 3, 0.5), (3, 9, 0.0), (3, 9, 0.5), (9, 9, 1.0)]);
         assert_eq!(untimed("a b")[0].sung(Duration::ZERO), (3, 3, 1.0));
+    }
+    #[test] fn latin_letters_follow_the_singer() {
+        let secs = Duration::from_secs;
+        // 君が is sung in 2 s, and 好き after a rest
+        let l = Line { at: None, text: "君が 好き".into(), words: vec![(secs(1), secs(3), 6), (secs(5), secs(6), 13)] };
+        let latin = l.respelled("kimi ga suki", &[(3, 4), (6, 7), (13, 12)]);
+        assert_eq!(latin.words, [(secs(1), secs(2), 4), (secs(2), secs(3), 7), (secs(5), secs(6), 12)]);
+        // marks that make no sense are left out, and a line without word timing has none
+        assert_eq!(l.respelled("ō", &[(3, 1), (6, 9), (13, 2)]).words, [(secs(1), secs(6), 2)]);
+        assert!(untimed("君")[0].respelled("kimi", &[(3, 4)]).words.is_empty());
     }
     #[test] fn radicals_become_kanji() { assert_eq!(real_kanji("会った\u{2f47}から\u{2f3c}x"), "会った日から心x") }
     #[test] fn translations_stay_with_their_lines() {

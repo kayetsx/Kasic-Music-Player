@@ -9,5 +9,10 @@ for (const [lines, want] of [
   [['Привет, как дела'], ["Privet, kak dela"]],
   [['तुम ही हो'], ["tuma hī ho"]],
   [['حبيبي', 'שלום'], ["Hbyby", "shlvm"]],
-]) { const got = await latin(lines); assert.deepEqual(got, want); }
+]) { const got = await latin(lines); assert.deepEqual(got.map((l) => l.text), want); }
+// how far each word reaches, in bytes: 3 for a kana, a kanji or a hangul, 1 for a space
+const marks = async (line) => (await latin([line]))[0].marks;
+assert.deepEqual(await marks('君が 好きだった'), [[3, 4], [6, 7], [13, 12], [22, 18]]); // kimi ga suki datta
+assert.deepEqual(await marks('같이 가자'), [[6, 4], [13, 9]]); // gati gaja
+assert.deepEqual(await marks('我想你'), [[3, 3], [6, 10], [9, 14]]); // wǒ xiǎng nǐ
 console.log('romanizer ok');

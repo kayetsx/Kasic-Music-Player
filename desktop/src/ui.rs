@@ -660,7 +660,7 @@ impl App {
             for (i, (name, on)) in [("Romanize", &mut self.saved.romanize), ("Translate", &mut self.saved.translate)].into_iter().enumerate() {
                 let (fill, ink) = if *on { (Color32::from_white_alpha(225), Color32::BLACK) } else { (Color32::from_white_alpha(26), Color32::WHITE) };
                 let r = ui.add(egui::Button::selectable(*on, RichText::new(name).font(bold(13.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand);
-                if r.on_hover_text(["Sends the lyrics to Google Translate", "Sends the lyrics to Unison and Google Translate"][i]).clicked() {
+                if r.on_hover_text(["In Latin letters, made on this PC", "Sends the lyrics to Unison and Google Translate"][i]).clicked() {
                     *on = !*on;
                     self.unsaved.get_or_insert_with(std::time::Instant::now);
                     self.extra_pressed = *on;
@@ -699,9 +699,9 @@ impl App {
                     let mut job = LayoutJob::simple(text.into(), bold(size), Color32::PLACEHOLDER, ui.available_width());
                     job.wrap.break_anywhere = false;
                     let galley = ui.painter().layout_job(job);
-                    let more: Vec<_> = extras.iter().flatten().filter_map(|e| e.get(i).filter(|t| !t.is_empty()))
-                        .map(|text| ui.painter().layout(text.clone(), body(size * 0.55), Color32::PLACEHOLDER, ui.available_width())).collect();
-                    let tall = galley.size().y + more.iter().map(|g| g.size().y + 4.0).sum::<f32>();
+                    let more: Vec<_> = extras.iter().flatten().filter_map(|e| e.get(i).filter(|l| !l.text.is_empty()))
+                        .map(|l| (l, ui.painter().layout(l.text.clone(), body(size * 0.55), Color32::PLACEHOLDER, ui.available_width()))).collect();
+                    let tall = galley.size().y + more.iter().map(|(_, g)| g.size().y + 4.0).sum::<f32>();
                     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), tall), if timed { Sense::click() } else { Sense::hover() });
                     // the line being sung sits a little above the middle
                     if now == Some(i) && moved { ui.scroll_to_rect(rect.translate(vec2(0.0, all.height() * 0.09)), Some(Align::Center)) }
@@ -717,7 +717,13 @@ impl App {
                     if !ui.is_rect_visible(rect) { continue }
                     soft(ui.painter(), rect.min, &galley, light, blur);
                     let mut under = rect.min + vec2(0.0, galley.size().y + 4.0);
-                    for g in &more { soft(ui.painter(), under, g, light + (200.0 - light).max(0.0) * lit, blur); under.y += g.size().y + 4.0; }
+                    for (l, g) in &more {
+                        // word by word where the timing is known, else the whole line
+                        let whole = if l.words.is_empty() { lit } else { 0.0 };
+                        soft(ui.painter(), under, g, light + (200.0 - light).max(0.0) * whole, blur);
+                        if whole == 0.0 && lit > 0.0 { sing(ui, under, g, &l.text, l.sung(at), lit) }
+                        under.y += g.size().y + 4.0;
+                    }
                     if lit == 0.0 { continue }
                     let (from, to, part) = if l.text.trim().is_empty() { (text.len(), text.len(), 1.0) } else { l.sung(at) };
                     sing(ui, rect.min, &galley, text, (from, to, part), lit);

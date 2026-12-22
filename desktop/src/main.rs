@@ -24,7 +24,7 @@ const EXPLORE: &str = "FEmusic_explore";
 /// What background work sends back. The number says what it was for: answers to something the listener has left are dropped.
 enum Msg {
     Page(u64, Res<Page>), Audio(u64, Res<(player::Sound, Duration)>), Radio(u64, Res<Vec<Song>>), Lyrics(u64, Option<Lyrics>),
-    Extra(u64, lyrics::Extra, Res<Vec<String>>), Liked(u64, Option<bool>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Key(souvlaki::MediaControlEvent),
+    Extra(u64, lyrics::Extra, Res<Vec<lyrics::Line>>), Liked(u64, Option<bool>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Key(souvlaki::MediaControlEvent),
 }
 
 /// What a click asks for.
@@ -65,7 +65,7 @@ struct App {
     /// settings changed, not written yet
     unsaved: Option<Instant>,
     /// the lyrics in Latin letters, and in the listener's language, line by line
-    extras: [Option<Vec<String>>; 2],
+    extras: [Option<Vec<lyrics::Line>>; 2],
     /// one of their switches was just pressed: say so if there's nothing to add
     extra_pressed: bool,
     /// the song each was last asked for
@@ -306,7 +306,7 @@ impl App {
             Msg::Extra(id, what, result) if id == self.song_id => { if matches!(what, lyrics::Extra::Latin) { self.romanizer = None } match result {
                 Err(e) => self.tell(e),
                 Ok(lines) => {
-                    if std::mem::take(&mut self.extra_pressed) && lines.iter().all(String::is_empty) { self.tell(match what { lyrics::Extra::Latin => "These lyrics are in Latin letters already", lyrics::Extra::Meaning => "These lyrics are in your language already" }) }
+                    if std::mem::take(&mut self.extra_pressed) && lines.iter().all(|l| l.text.is_empty()) { self.tell(match what { lyrics::Extra::Latin => "These lyrics are in Latin letters already", lyrics::Extra::Meaning => "These lyrics are in your language already" }) }
                     self.extras[what as usize] = Some(lines);
                 }
             } }
@@ -368,11 +368,10 @@ impl App {
         for (what, on) in [(lyrics::Extra::Latin, self.saved.romanize), (lyrics::Extra::Meaning, self.saved.translate)] {
             if !on || self.extras_for[what as usize] == id { continue }
             self.extras_for[what as usize] = id;
-            if matches!(what, lyrics::Extra::Meaning) { let lines = lines.clone(); self.work(move || Msg::Extra(id, what, lyrics::meaning(&lines, &store::language()))); continue }
-            if !lyrics::foreign_words(&lines) { self.receive(Msg::Extra(id, what, Ok(vec![String::new(); lines.len()]))); continue }
+            if matches!(what, lyrics::Extra::Meaning) { let lines = lines.clone(); self.work(move || Msg::Extra(id, what, lyrics::meaning(&lines, &store::language()).map(|new| new.into_iter().map(|text| lyrics::Line { text, ..Default::default() }).collect()))); continue }
+            if !lyrics::foreign_words(&lines) { self.receive(Msg::Extra(id, what, Ok(vec![Default::default(); lines.len()]))); continue }
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-            let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
-            match romanizer::Romanizer::open(frame, &texts, move |r| { let _ = tx.send(Msg::Extra(id, what, r)); ctx.request_repaint() }) { Ok(r) => self.romanizer = Some(r), Err(e) => self.tell(e) }
+            match romanizer::Romanizer::open(frame, lines.clone(), move |r| { let _ = tx.send(Msg::Extra(id, what, r)); ctx.request_repaint() }) { Ok(r) => self.romanizer = Some(r), Err(e) => self.tell(e) }
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Lyrics in Latin letters, made on this PC by lyric-romanizer. That is JavaScript, so it runs in a page nobody sees,
 //! in the WebView2 the sign-in uses too. Its source is in romanizer/, built into assets/romanizer/.
-use crate::store;
+use crate::{lyrics::Line, store};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use wry::{WebContext, WebView, WebViewBuilder, http::{Request, Response}, raw_window_handle::HasWindowHandle};
@@ -9,22 +9,27 @@ use wry::{WebContext, WebView, WebViewBuilder, http::{Request, Response}, raw_wi
 pub struct Romanizer { _web: WebView, _context: WebContext }
 
 impl Romanizer {
-    /// `answer` hears once: a line in Latin letters for each of `lines`, empty where that adds nothing.
-    pub fn open(window: &impl HasWindowHandle, lines: &[&str], answer: impl Fn(Result<Vec<String>, String>) + 'static) -> Result<Self, String> {
+    /// `answer` hears once: each of `lines` in Latin letters, sung in step with it; empty where that adds nothing.
+    pub fn open(window: &impl HasWindowHandle, lines: Vec<Line>, answer: impl Fn(Result<Vec<Line>, String>) + 'static) -> Result<Self, String> {
         let mut context = WebContext::new(Some(store::dir().join("webview").join("romanizer")));
-        let count = lines.len();
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        let script = format!("window.LINES = {}", json!(texts));
         let web = WebViewBuilder::new_with_web_context(&mut context).with_incognito(true).with_visible(false).with_focused(false)
-            .with_initialization_script(format!("window.LINES = {}", json!(lines)))
+            .with_initialization_script(script)
             .with_custom_protocol("kasic".into(), |_, ask| serve(ask.uri().path()))
-            .with_ipc_handler(move |m: Request<String>| answer(read(m.body(), count)))
+            .with_ipc_handler(move |m: Request<String>| answer(read(m.body(), &lines)))
             .with_url("kasic://localhost/").build_as_child(window).map_err(|e| format!("Windows couldn't start the romanizer: {e}"))?;
         Ok(Romanizer { _web: web, _context: context })
     }
 }
 
-fn read(message: &str, count: usize) -> Result<Vec<String>, String> {
-    serde_json::from_str::<Value>(message).ok().and_then(|m| m["lines"].as_array()?.iter().map(|l| l.as_str().map(Into::into)).collect::<Option<Vec<String>>>())
-        .filter(|l| l.len() == count).ok_or("These lyrics couldn't be romanized".into())
+fn read(message: &str, lines: &[Line]) -> Result<Vec<Line>, String> {
+    let line = |(l, of): (&Value, &Line)| {
+        let marks: Vec<_> = l["marks"].as_array()?.iter().filter_map(|m| Some((m[0].as_u64()? as usize, m[1].as_u64()? as usize))).collect();
+        Some(of.respelled(l["text"].as_str()?, &marks))
+    };
+    serde_json::from_str::<Value>(message).ok().and_then(|m| m["lines"].as_array().filter(|l| l.len() == lines.len())?.iter().zip(lines).map(line).collect::<Option<Vec<Line>>>())
+        .ok_or("These lyrics couldn't be romanized".into())
 }
 
 macro_rules! dict { ($($name:literal),*) => { &[$((concat!("/dict/", $name), include_bytes!(concat!("../assets/romanizer/dict/", $name)))),*] } }
@@ -45,8 +50,9 @@ fn serve(path: &str) -> Response<Cow<'static, [u8]>> {
 mod tests {
     use super::*;
     #[test] fn answers_fit_the_lines() {
-        assert_eq!(read(r#"{"lines":["a",""]}"#, 2), Ok(vec!["a".into(), String::new()]));
-        assert!(read(r#"{"lines":["a"]}"#, 2).is_err() && read(r#"{"error":"x"}"#, 0).is_err() && read("", 0).is_err());
+        let lines = [Line { text: "가".into(), ..Default::default() }, Line::default()];
+        assert_eq!(read(r#"{"lines":[{"text":"ga","marks":[[3,2]]},{"text":"","marks":[]}]}"#, &lines).unwrap().iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["ga", ""]);
+        assert!(read(r#"{"lines":[{"text":"ga","marks":[]}]}"#, &lines).is_err() && read(r#"{"error":"x"}"#, &[]).is_err() && read("", &[]).is_err());
     }
     #[test] fn serves_only_its_own_files() {
         assert!(DICT.iter().all(|(name, _)| serve(name).body().starts_with(&[0x1f, 0x8b])));
