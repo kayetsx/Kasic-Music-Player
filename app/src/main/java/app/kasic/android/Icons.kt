@@ -39,6 +39,7 @@ object Ic {
     val Heart = R.drawable.ph_heart_fill
     val HeartLine = R.drawable.ph_heart
     val Moon = R.drawable.k_moon
+    val Together = R.drawable.k_together
     val Download = R.drawable.k_download
     val Downloaded = R.drawable.k_downloaded
     val Trend = R.drawable.k_trend

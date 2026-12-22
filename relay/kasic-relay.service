@@ -1,0 +1,21 @@
+# Listen together relay for Kasic: /etc/systemd/system/kasic-relay.service
+[Unit]
+Description=Kasic Listen together relay
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/kasic-relay
+ExecStart=/usr/local/bin/node server.mjs
+Environment=HOST=127.0.0.1 PORT=8787 NODE_ENV=production
+Restart=always
+RestartSec=3
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=128M
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

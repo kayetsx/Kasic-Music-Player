@@ -13,8 +13,8 @@ android {
         applicationId = "app.kasic.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
     compileOptions {
         // NewPipeExtractor uses java.nio APIs older Android lacks

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- drawn for Kasic in the Phosphor regular style: two people, for Listen together -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="256" android:viewportHeight="256">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="16" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M88,108m-44,0a44,44 0,1 1,88 0a44,44 0,1 1,-88 0M16,200c14,-28 40,-44 72,-44s58,16 72,44M168,64a44,44 0,1 1,16 84M184,156c32,0 58,16 72,44"/>
+</vector>

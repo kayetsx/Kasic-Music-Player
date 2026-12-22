@@ -1,6 +1,7 @@
 package app.kasic.android
 
 import android.Manifest
+import android.content.Intent
 import android.content.ComponentName
 import android.os.Build
 import android.os.Bundle
@@ -81,7 +82,20 @@ class MainActivity : ComponentActivity() {
         Account.init(this)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         ThemeSetting.init(this)
-        setContent { KasicTheme { Surface(color = Bg, contentColor = Paper) { App(controller) } } }
+        setContent { KasicTheme { Surface(color = Bg, contentColor = Paper) { App(controller); if (Session.sheetOpen) SessionSheet() } } }
+        openInvite(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openInvite(intent)
+    }
+
+    /** kasic://join/TOKEN, from the invite page: show the Listen together sheet with it filled in. */
+    private fun openInvite(intent: Intent?) {
+        val token = intent?.data?.takeIf { it.scheme == "kasic" && it.host == "join" }?.let { Session.parseInvite(it.toString()) } ?: return
+        if (Session.role == null) Session.invite = token
+        Session.sheetOpen = true
     }
 
     override fun onStart() {
@@ -132,6 +146,9 @@ fun App(controller: MediaController?) {
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(status) { if (status != null) { delay(2500); status = null } }
+    val context = LocalContext.current
+    var update by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { update = withContext(Dispatchers.IO) { newerVersion(context) } }
     val search = remember { SearchState() }
 
     LaunchedEffect(controller) {
@@ -150,16 +167,18 @@ fun App(controller: MediaController?) {
     }
     LaunchedEffect(signedIn) {
         account = if (signedIn) withContext(Dispatchers.IO) { runCatching { InnerTube.account() }.getOrNull() } else null
+        Session.myName = account?.name?.takeIf { it.isNotBlank() }
     }
     val n = now
 
     val actions = remember(controller) {
         Actions(
-            play = { songs, i -> error = null; controller?.run { setMediaItems(songs.map { it.toMediaItem() }, i, 0); prepare(); play() } },
+            // in someone else's session, a song picked here goes to the host's queue
+            play = { songs, i -> error = null; if (Session.role == Session.Role.GUEST) { Session.add(songs[i], true); status = "Sent to the session: ${songs[i].title}" } else controller?.run { setMediaItems(songs.map { it.toMediaItem() }, i, 0); prepare(); play() } },
             open = { stack.add(it) },
             signIn = { signingIn = true },
             queue = { song, next ->
-                controller?.run {
+                if (Session.role == Session.Role.GUEST) { Session.add(song, next); status = "Sent to the session: ${song.title}" } else controller?.run {
                     // nothing playing yet: queueing a song just starts it
                     if (mediaItemCount == 0) { setMediaItem(song.toMediaItem()); prepare(); play() }
                     else addMediaItem(if (next) currentMediaItemIndex + 1 else mediaItemCount, song.toMediaItem())
@@ -211,6 +230,16 @@ fun App(controller: MediaController?) {
                                 }
                                 TextButton({ error = null; controller?.run { seekToNext(); prepare(); play() } }) { Text("Skip", color = Paper, fontWeight = FontWeight.Bold) }
                                 IconButton({ error = null }) { Ico(Ic.Close, "Dismiss", Modifier.size(18.dp), tint = Dim) }
+                            }
+                        }
+                        update?.let { v ->
+                            Row(Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(12.dp)).background(Panel, RoundedCornerShape(12.dp)).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Kasic $v is out", color = Paper, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                    Text("Install it over this one, your songs stay", color = Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                TextButton({ update = null; context.startActivity(Intent(Intent.ACTION_VIEW, "$SITE/#download".toUri())) }) { Text("Get it", color = Paper, fontWeight = FontWeight.Bold) }
+                                IconButton({ update = null }) { Ico(Ic.Close, "Dismiss", Modifier.size(18.dp), tint = Dim) }
                             }
                         }
                         AnimatedVisibility(status != null, enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
@@ -398,6 +427,7 @@ fun FullPlayer(n: Now, c: MediaController, onClose: () -> Unit) {
             Spacer(Modifier.weight(1f))
             // where this song sits in the queue, like a side's track number
             if (n.count > 1) Text("%02d / %02d".format(n.index + 1, n.count), style = Numeral.copy(color = Paper))
+            SessionButton()
             Box {
                 ToggleIcon(Ic.Moon, "Sleep timer", Sleep.on) { sleepMenu = true }
                 DropdownMenu(sleepMenu, { sleepMenu = false }, containerColor = Panel) {
@@ -639,3 +669,13 @@ fun EqBars(playing: Boolean) {
         }
     }
 }
+
+private const val SITE = "https://kasic.kaye.my.id"
+
+/** The version name on the site's version.json when it's newer than this install, else null (also when offline). */
+private fun newerVersion(context: android.content.Context): String? = runCatching {
+    val mine = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+    val body = okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url("$SITE/version.json").build()).execute().use { it.body?.string() }
+    val latest = org.json.JSONObject(body ?: return null)
+    latest.optString("name").takeIf { latest.optLong("code") > mine && it.matches(Regex("""[0-9.]{1,10}""")) }
+}.getOrNull()

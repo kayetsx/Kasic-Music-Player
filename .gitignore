@@ -6,3 +6,4 @@ local.properties
 *.keystore
 *.jks
 keystore.properties
+node_modules/

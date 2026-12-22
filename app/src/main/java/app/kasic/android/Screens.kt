@@ -288,7 +288,7 @@ private fun Avatar(account: AccountInfo?, size: Int, onClick: () -> Unit) {
 fun HomeScreen(actions: Actions, account: AccountInfo?, signedIn: Boolean, openAccount: () -> Unit) {
     PageLoader(Target("FEmusic_home")) { page ->
         PageContent(page, actions, showHeader = false) {
-            item { Masthead("kasic") { Avatar(account, 30, openAccount) } }
+            item { Masthead("kasic") { SessionButton(); Avatar(account, 30, openAccount) } }
             if (!signedIn) item {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Text("Your own mixes need your YouTube account. Signed in, songs also get blocked less.", color = Dim, style = MaterialTheme.typography.bodyMedium)

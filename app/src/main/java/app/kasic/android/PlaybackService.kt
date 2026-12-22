@@ -77,6 +77,7 @@ class PlaybackService : MediaSessionService() {
                     .build()
             }
         }).build()
+        Session.player = player
         main.post(tick)
     }
 
@@ -87,11 +88,12 @@ class PlaybackService : MediaSessionService() {
     private val tick = object : Runnable {
         override fun run() {
             val p = session?.player ?: return
+            Session.tick()
             Sleep.at?.let { if (System.currentTimeMillis() >= it) { p.pause(); Sleep.at = null } }
             Sleep.afterSong?.let { if (p.currentMediaItem?.mediaId != it) { p.pause(); Sleep.afterSong = null } }
             // on the last song of the queue, add its song radio so the music keeps going
             val id = p.currentMediaItem?.mediaId?.let { runCatching { it.toUri().getQueryParameter("v") }.getOrNull() }
-            if (id != null && p.currentMediaItemIndex == p.mediaItemCount - 1 && p.repeatMode == Player.REPEAT_MODE_OFF && radioAsked.add(id)) {
+            if (id != null && p.currentMediaItemIndex == p.mediaItemCount - 1 && p.repeatMode == Player.REPEAT_MODE_OFF && Session.role != Session.Role.GUEST && radioAsked.add(id)) {
                 thread {
                     val radio = runCatching { InnerTube.radio(id) }.getOrDefault(emptyList())
                     main.post {
@@ -148,6 +150,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         main.removeCallbacks(tick)
+        Session.leave(); Session.player = null
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()

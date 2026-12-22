@@ -9,6 +9,7 @@ A free, black-and-white music player for Android that plays YouTube Music. Searc
   <img src="https://kasic.kaye.my.id/img/album.webp" width="200" alt="Album">
   <img src="https://kasic.kaye.my.id/img/player2.webp" width="200" alt="Player">
   <img src="https://kasic.kaye.my.id/img/lyrics.webp" width="200" alt="Lyrics">
+  <img src="https://kasic.kaye.my.id/img/together_host.webp" width="200" alt="Listen together">
 </p>
 
 ## Features
@@ -17,6 +18,7 @@ A free, black-and-white music player for Android that plays YouTube Music. Searc
 - **Explore** new releases, charts, moods and genres
 - **Synced lyrics** that follow the song line by line (BetterLyrics, LRCLIB)
 - **Downloads** for offline listening, with live progress, resumed if Android closes the app
+- **Listen together**: share an invite link and play the same song at the same moment on several phones. The host chooses who gets in (or lets anyone with the link in), and guests can add songs to the host's queue
 - **Up next** queue: drag to reorder, remove songs, radio keeps it going
 - **Sleep timer**: 15 to 60 minutes, or the end of the song
 - **Likes and library**: optional Google sign-in for your playlists and liked songs
@@ -31,7 +33,7 @@ Kasic isn't on the Play Store. Download the APK from [Releases](https://github.c
 From a computer, with USB debugging on:
 
 ```sh
-adb install -r kasic-0.1.apk
+adb install -r kasic-0.2.apk
 ```
 
 ## Build
@@ -56,6 +58,8 @@ The APK lands in `app/build/outputs/apk/debug/`.
 | Playback, notification and stream cache (Media3 ExoPlayer) | `PlaybackService.kt` |
 | Downloads and sleep timer | `Downloads.kt` |
 | Lyrics | `Lyrics.kt` |
+| Listen together: the app side, and the small WebSocket relay that passes play state between phones (no audio goes through it) | `Session.kt`, `relay/` |
+| Update notice (reads `version.json` on the website) | `MainActivity.kt` |
 | Screens (Jetpack Compose) | `MainActivity.kt`, `Screens.kt` |
 | Colours and fonts | `Theme.kt` |
 
