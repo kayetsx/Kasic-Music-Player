@@ -27,7 +27,9 @@ function letIn(room, id, token) {
 export function start(port = PORT, host = HOST) {
   const wss = new WebSocketServer({ port, host, maxPayload: 256 * 1024 });
   wss.on("connection", (ws, req) => {
-    const q = new URL(req.url ?? "/", "http://relay").searchParams;
+    // a broken socket must not take the whole relay down
+    ws.on("error", () => ws.terminate());
+    const q = new URLSearchParams((req.url ?? "").split("?")[1] ?? "");
     const isHost = q.get("role") === "host";
     let room, token, id;
     if (isHost) {
@@ -51,7 +53,8 @@ export function start(port = PORT, host = HOST) {
     ws.on("message", (data) => {
       let m;
       try { m = JSON.parse(data); } catch { return; }
-      if (m?.t === "ping") return send(ws, { t: "pong", c: m.c, s: Date.now() });
+      if (m === null || typeof m !== "object") return;
+      if (m.t === "ping") return send(ws, { t: "pong", c: m.c, s: Date.now() });
       if (isHost) {
         if (m.t === "state") {
           // the queue is only sent when it changes: keep the last one for guests let in later
@@ -71,7 +74,14 @@ export function start(port = PORT, host = HOST) {
           roster(room);
         } else if (m.t === "kick") {
           const g = room.guests.get(m.id);
-          if (g) { send(g.ws, { t: "error", m: "The host removed you from the session" }); g.ws.close(); }
+          if (!g) return;
+          room.guests.delete(m.id);
+          send(g.ws, { t: "error", m: "The host removed you from the session" });
+          g.ws.close();
+          setTimeout(() => g.ws.terminate(), 2000).unref();
+          // with approval off they could walk straight back in with the same link
+          room.approve = true;
+          roster(room);
         }
       } else if (m.t === "add" && m.item && room.guests.has(id)) {
         send(room.host, { t: "add", item: m.item, next: !!m.next, from: room.guests.get(id).name });

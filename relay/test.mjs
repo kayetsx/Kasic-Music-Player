@@ -47,6 +47,12 @@ for (const q of ["code=ZZZZZ", "code=" + "A".repeat(22)]) assert.equal((await un
 // kick, then end
 host.send({ t: "kick", id: knock.waiting[0].id });
 assert.equal((await until(ana, "error")).m, "The host removed you from the session");
+// gone from the list at once
+assert.ok(!(await until(host, "roster", (m) => !m.guests.some((g) => g.name === "Ana"))).guests.some((g) => g.name === "Ana"));
+// junk from anyone doesn't crash the relay
+for (const junk of ["null", "1", '"x"', "[]", "{}"]) host.w.send(junk);
+host.send({ t: "ping", c: 1 });
+await until(host, "pong");
 // approval off: waiting guests come in, new ones walk straight in
 const dee = await open(`code=${code}&name=Dee`);
 await until(dee, "waiting");
@@ -54,7 +60,11 @@ host.send({ t: "approve", on: false });
 await until(dee, "hello");
 const eve = await open(`code=${code}&name=Eve`);
 await until(eve, "hello");
-assert.equal((await until(host, "roster", (m) => m.guests.length === 2)).approve, false);
+const both = await until(host, "roster", (m) => m.guests.length === 2);
+assert.equal(both.approve, false);
+// removing someone with approval off turns it back on
+host.send({ t: "kick", id: both.guests.find((g) => g.name === "Eve").id });
+assert.equal((await until(host, "roster", (m) => m.approve === true)).approve, true);
 host.send({ t: "approve", on: true });
 const cara = await open(`code=${code}&name=Cara`);
 await until(cara, "waiting");

@@ -242,18 +242,22 @@ object Session {
             .put("url", song.url).put("title", song.title).put("artist", song.artist).put("thumb", song.thumb ?: "")).toString())
     }
 
-    /** A queue item from another phone: only a YouTube watch link plays, and art only over https. */
+    /** A queue item from another phone: only a YouTube watch link plays, and art only from YouTube's image hosts. */
     private fun item(o: JSONObject): MediaItem? {
         val url = o.optString("url").takeIf(::isWatchUrl) ?: return null
-        val thumb = o.optString("thumb").takeIf { it.startsWith("https://") }
+        // art loads straight from the URL: only YouTube's image hosts, so another phone can't make this one call a server of its choosing
+        val thumb = o.optString("thumb").takeIf(::isArtUrl)
         return Song(o.optString("title").take(300), o.optString("artist").take(300), url, thumb, 0).toMediaItem()
     }
 
+    private val ART_HOSTS = listOf("ytimg.com", "ggpht.com", "googleusercontent.com")
     private const val DRIFT_MS = 400
     private const val MAX_QUEUE = 500
     private val watch = Regex("""https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}""")
     private val token = Regex("""(?:^|[#/=])([A-Za-z0-9_-]{22})$""")
     fun isWatchUrl(url: String) = watch.matches(url)
+    fun isArtUrl(url: String) = url.startsWith("https://") &&
+        runCatching { java.net.URI(url).host }.getOrNull()?.let { h -> ART_HOSTS.any { h == it || h.endsWith(".$it") } } == true
 
     /** The invite token in a pasted link (https://…/join#TOKEN or kasic://join/TOKEN) or on its own; null if none. */
     fun parseInvite(text: String): String? = token.find(text.trim())?.groupValues?.get(1)

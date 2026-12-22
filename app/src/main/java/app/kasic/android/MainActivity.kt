@@ -5,6 +5,12 @@ import android.content.Intent
 import android.content.ComponentName
 import android.os.Build
 import android.os.Bundle
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -149,6 +155,7 @@ fun App(controller: MediaController?) {
     val context = LocalContext.current
     var update by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { update = withContext(Dispatchers.IO) { newerVersion(context) } }
+    var whatsNew by remember { mutableStateOf(justUpdated(context)) }
     val search = remember { SearchState() }
 
     LaunchedEffect(controller) {
@@ -253,6 +260,8 @@ fun App(controller: MediaController?) {
             AnimatedVisibility(expanded && n != null && controller != null, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
                 if (n != null && controller != null) FullPlayer(n, controller) { expanded = false }
             }
+
+            whatsNew?.let { v -> WhatsNew(v) { whatsNew = null } }
 
             if (signingIn) SignInScreen { ok ->
                 signingIn = false
@@ -679,3 +688,41 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
     val latest = org.json.JSONObject(body ?: return null)
     latest.optString("name").takeIf { latest.optLong("code") > mine && it.matches(Regex("""[0-9.]{1,10}""")) }
 }.getOrNull()
+
+/** What this version brings, shown once after an update. Rewrite for every release. */
+private val NEWS = listOf(
+    "Listen together" to "Tap the two-people button, share the invite link, and hear the same song at the same moment as your friends. You choose who gets in.",
+    "Update notice" to "Kasic tells you when a newer version is out.",
+    "Works with the app closed" to "The sleep timer and autoplay radio keep going in the background.",
+)
+
+/** This version's name if the app was updated (not freshly installed) since it last opened, else null. Remembers that it asked. */
+private fun justUpdated(context: android.content.Context): String? {
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    val prefs = context.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
+    val seen = prefs.getLong("seenVersion", -1)
+    prefs.edit().putLong("seenVersion", info.longVersionCode).apply()
+    // no record yet: a fresh install, or an update from 0.1, which didn't keep one
+    val updated = if (seen < 0) info.firstInstallTime != info.lastUpdateTime else seen < info.longVersionCode
+    return info.versionName.takeIf { updated }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WhatsNew(version: String, close: () -> Unit) {
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Panel,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp), dragHandle = {
+            Box(Modifier.padding(vertical = 10.dp).size(36.dp, 4.dp).background(Rule, CircleShape))
+        }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp).navigationBarsPadding()) {
+            Text("What's new in $version", color = Paper, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
+            NEWS.forEach { (title, text) ->
+                Text(title, Modifier.padding(top = 18.dp), color = Paper, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyLarge)
+                Text(text, Modifier.padding(top = 2.dp), color = Dim, style = MaterialTheme.typography.bodyMedium)
+            }
+            Box(Modifier.padding(top = 24.dp).fillMaxWidth().clip(CircleShape).background(Paper).clickable(onClick = close).padding(vertical = 13.dp), Alignment.Center) {
+                Text("Got it", color = Bg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+        }
+    }
+}
