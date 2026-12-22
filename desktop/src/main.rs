@@ -1,0 +1,428 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod account;
+mod art;
+mod lyrics;
+mod player;
+mod session;
+mod signin;
+mod store;
+mod ui;
+mod yt;
+
+use eframe::egui::{self, Key, Modifiers};
+use lyrics::Lyrics;
+use session::{Ask, Now, Role, Session};
+use std::{hash::{BuildHasher, RandomState}, sync::mpsc, thread, time::{Duration, Instant}};
+use yt::{Item, Kind, Page, Place, Res, Shelf, Song};
+
+const HOME: &str = "FEmusic_home";
+const EXPLORE: &str = "FEmusic_explore";
+
+/// What background work sends back. The number says what it was for: answers to something the listener has left are dropped.
+enum Msg {
+    Page(u64, Res<Page>), Audio(u64, Res<(Vec<u8>, Duration)>), Radio(u64, Res<Vec<Song>>), Lyrics(u64, Option<Lyrics>),
+    Extra(u64, lyrics::Extra, Res<Vec<String>>), Liked(u64, Option<bool>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String),
+}
+
+/// What a click asks for.
+enum Act {
+    Open(Place), Play(Vec<Song>, usize), Jump(usize), Next(Song), Queue(Song), Toggle, Skip, Back, Seek(Duration), Shuffle, Leave, Forward, Reload,
+    Like, Download(Vec<Song>), Delete(String), SignIn, SignOut,
+}
+
+struct View { place: Place, id: u64, page: Option<Res<Page>> }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side { Queue, Lyrics, Together }
+
+struct App {
+    ctx: egui::Context,
+    tx: mpsc::Sender<Msg>,
+    rx: mpsc::Receiver<Msg>,
+    art: art::Art,
+    player: player::Player,
+    /// the page on screen is the last one; Back drops it
+    views: Vec<View>,
+    /// pages Back left, for Forward
+    ahead: Vec<View>,
+    query: String,
+    queue: Vec<Song>,
+    at: usize,
+    ids: u64,
+    song_id: u64,
+    queue_id: u64,
+    length: Duration,
+    loading: bool,
+    error: Option<String>,
+    /// None while looking, Some(None) when nobody has them
+    lyrics: Option<Option<Lyrics>>,
+    lyric_line: Option<usize>,
+    side: Option<Side>,
+    saved: store::Saved,
+    /// settings changed, not written yet
+    unsaved: Option<Instant>,
+    /// the lyrics in Latin letters, and in the listener's language, line by line
+    extras: [Option<Vec<String>>; 2],
+    /// one of their switches was just pressed: say so if there's nothing to add
+    extra_pressed: bool,
+    /// the song each was last asked for
+    extras_for: [u64; 2],
+    /// the first song of `saved.getting` is on its way
+    downloading: bool,
+    session: Session,
+    /// guest: what the host plays
+    host_now: Option<Now>,
+    /// what's typed in Listen together
+    invite: String,
+    /// Google's sign-in page, while it's open
+    web: Option<signin::SignIn>,
+    signing_in: bool,
+    account: Option<String>,
+    /// a short message above the player bar
+    notice: Option<(String, Instant)>,
+    /// how light the window is now, 0 to 1
+    light: Option<f32>,
+    /// the level to go back to while muted
+    muted: Option<f32>,
+    /// play the same song again when it ends
+    repeat: bool,
+    /// where the seek handle is while it's being dragged
+    drag: Option<f32>,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext) -> Self {
+        ui::fonts(&cc.egui_ctx);
+        // left from an earlier sign-in; Windows keeps it locked until Kasic closes
+        let _ = std::fs::remove_dir_all(store::dir().join("webview"));
+        let (tx, rx) = mpsc::channel();
+        let mut app = App {
+            ctx: cc.egui_ctx.clone(), tx, rx, art: art::Art::new(&cc.egui_ctx), player: Default::default(), views: vec![], ahead: vec![], query: String::new(),
+            queue: vec![], at: 0, ids: 0, song_id: 0, queue_id: 0, length: Duration::ZERO, loading: false, error: None,
+            lyrics: None, lyric_line: None, side: None, muted: None, repeat: false, drag: None,
+            saved: store::Saved::load(), unsaved: None, extras: [None, None], extras_for: [0; 2], extra_pressed: false, downloading: false, session: Session::default(), host_now: None,
+            invite: String::new(), web: None, signing_in: false, account: None, notice: None, light: None,
+        };
+        app.player.set_volume(app.saved.volume);
+        app.ask_name();
+        app.download_next();
+        app.open(Place::Browse(HOME.into(), None));
+        app
+    }
+
+    /// The lyrics fill the window.
+    fn on_stage(&self) -> bool { self.side == Some(Side::Lyrics) && !self.queue.is_empty() }
+
+    fn id(&mut self) -> u64 { self.ids += 1; self.ids }
+
+    fn work(&self, job: impl FnOnce() -> Msg + Send + 'static) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        thread::spawn(move || { let _ = tx.send(job()); ctx.request_repaint(); });
+    }
+
+    fn open(&mut self, place: Place) {
+        let id = self.id();
+        self.ahead.clear();
+        if self.views.len() >= 50 { self.views.remove(0); }
+        self.views.push(View { place: place.clone(), id, page: None });
+        if place == Place::Downloads { self.list_downloads() } else { self.work(move || Msg::Page(id, yt::open(&place))) }
+    }
+
+    fn ask_name(&self) { if account::signed_in() { self.work(|| Msg::Name(yt::name())) } }
+    fn wake(&self) -> impl Fn() + Send + 'static { let ctx = self.ctx.clone(); move || ctx.request_repaint() }
+    fn tell(&mut self, text: impl Into<String>) { self.notice = Some((text.into(), Instant::now())) }
+    /// Settings changed: written a moment later, so dragging the volume doesn't write a file at every step.
+    fn keep(&mut self) { self.unsaved.get_or_insert_with(Instant::now); }
+
+    fn list_downloads(&mut self) {
+        let songs = self.saved.downloads.len();
+        let mut subtitle = format!("{songs} {} on this PC", if songs == 1 { "song" } else { "songs" });
+        if !self.saved.getting.is_empty() { subtitle += &format!(" • {} downloading", self.saved.getting.len()) }
+        let items: Vec<Item> = self.saved.downloads.iter().rev().map(|(s, _)| Item { title: s.title.clone(), subtitle: s.artist.clone(), artist: Some(s.artist.clone()), thumb: s.thumb.clone(), video_id: Some(s.id.clone()), ..Default::default() }).collect();
+        let shelves = if items.is_empty() { vec![] } else { vec![Shelf { title: String::new(), items, kind: Kind::List }] };
+        let page = Page { title: "Downloads".into(), subtitle, shelves, ..Default::default() };
+        for v in self.views.iter_mut().chain(&mut self.ahead).filter(|v| v.place == Place::Downloads) { v.page = Some(Ok(page.clone())) }
+    }
+
+    /// One at a time: a whole playlist at once would make YouTube turn this PC away.
+    fn download_next(&mut self) {
+        self.list_downloads();
+        let Some(song) = self.saved.getting.front().cloned() else { return };
+        self.downloading = true;
+        self.work(move || { let r = yt::audio(&song.id).and_then(|(data, length)| store::write_song(&song.id, &data).map(|_| length)); Msg::Saved(song, r) });
+    }
+
+    /// Loads and plays the queue's current song.
+    fn start(&mut self) {
+        self.player.stop();
+        self.song_id = self.id();
+        (self.loading, self.error, self.length) = (true, None, Duration::ZERO);
+        (self.lyrics, self.lyric_line, self.drag, self.extras) = (None, None, None, [None, None]);
+        let (id, video) = (self.song_id, self.queue[self.at].id.clone());
+        let saved = self.saved.download(&video);
+        if account::signed_in() { let video = video.clone(); self.work(move || Msg::Liked(id, yt::liked(&video))) }
+        self.work(move || Msg::Audio(id, match saved.and_then(|d| Some((store::read_song(&video)?, d))) { Some(song) => Ok(song), None => yt::audio(&video) }));
+        // a guest's queue is the host's
+        if self.at + 1 == self.queue.len() && self.session.role != Some(Role::Guest) { self.more() }
+    }
+
+    /// Keeps the music going: songs like the last one go to the end of the queue.
+    fn more(&mut self) {
+        let (id, video) = (self.queue_id, self.queue[self.at].id.clone());
+        self.work(move || Msg::Radio(id, yt::radio(&video)));
+    }
+
+    fn next_song(&mut self) { if self.at + 1 < self.queue.len() { self.at += 1; self.start() } }
+
+    /// Guest: be where the host is.
+    fn follow(&mut self, songs: Vec<Song>, now: Now, turn: Option<bool>) {
+        let same = self.player.loaded() || self.loading;
+        let same = same && self.queue.get(self.at).is_some_and(|s| s.id == songs[now.index].id);
+        (self.queue, self.at, self.host_now) = (songs, now.index, Some(now));
+        if !same { self.queue_id = self.id(); self.start(); return }
+        if let Some(play) = turn && self.player.loaded() && !self.player.finished() && self.player.playing() != play { self.error = self.player.toggle().err() }
+        // the host plays the song again
+        if self.player.finished() && now.playing && self.session.expected(now) + 2.0 < self.length.as_secs_f64() { self.error = self.player.restart().err() }
+        self.catch_up();
+    }
+
+    fn catch_up(&mut self) {
+        let Some(now) = self.host_now.filter(|_| self.session.listening() && self.player.loaded() && !self.player.finished()) else { return };
+        // paused here only: catch up when it plays again
+        if now.playing && !self.player.playing() { return }
+        let to = self.session.expected(now);
+        if to < self.length.as_secs_f64() && session::drifted(self.player.position().as_secs_f64(), to) { self.player.seek(Duration::from_secs_f64(to.max(0.0))) }
+    }
+
+    fn act(&mut self, act: Act) {
+        if self.session.listening() {
+            let (song, next) = match &act {
+                Act::Play(songs, at) => (songs.get(*at), false),
+                Act::Queue(s) => (Some(s), false),
+                Act::Next(s) => (Some(s), true),
+                Act::Jump(_) | Act::Skip | Act::Back | Act::Seek(_) | Act::Shuffle => return self.tell("The host picks the song and the moment"),
+                _ => (None, false),
+            };
+            if let Some(s) = song { self.session.add(s, next); let text = format!("Sent to the host: {}", s.title); return self.tell(text) }
+        }
+        match act {
+            Act::Open(p) => self.open(p),
+            Act::Leave => if self.views.len() > 1 { self.ahead.extend(self.views.pop()) },
+            Act::Forward => self.views.extend(self.ahead.pop()),
+            Act::Shuffle => if self.at + 1 < self.queue.len() { shuffle(&mut self.queue[self.at + 1..]) },
+            Act::Reload => if let Some(v) = self.views.pop() { self.open(v.place) },
+            Act::Play(songs, at) => { self.queue_id = self.id(); (self.queue, self.at) = (songs, at); self.start() }
+            Act::Jump(at) => { self.at = at; self.start() }
+            Act::Next(s) if !self.queue.is_empty() => self.queue.insert(self.at + 1, s),
+            Act::Queue(s) if !self.queue.is_empty() => self.queue.push(s),
+            Act::Next(s) | Act::Queue(s) => self.act(Act::Play(vec![s], 0)),
+            Act::Skip => self.next_song(),
+            // like every player: the first press goes to the start of the song
+            Act::Back => if self.at == 0 || self.player.position().as_secs() >= 3 { self.player.seek(Duration::ZERO) } else { self.at -= 1; self.start() },
+            Act::Seek(to) => self.player.seek(to),
+            Act::Toggle if self.player.loaded() => { self.error = self.player.toggle().err(); self.catch_up() }
+            Act::Toggle => if self.error.is_some() { self.start() },
+            Act::Like => if let Some(id) = self.queue.get(self.at).map(|s| s.id.clone()) {
+                let on = !self.saved.likes.remove(&id);
+                if on { self.saved.likes.insert(id.clone()); }
+                self.keep();
+                if account::signed_in() { self.work(move || match yt::like(&id, on) { Ok(()) => Msg::Liked(0, None), Err(e) => Msg::Notice(format!("The like didn't reach your account. {e}")) }) }
+            }
+            Act::Download(songs) => {
+                for s in songs { if self.saved.download(&s.id).is_none() && !self.saved.getting.iter().any(|g| g.id == s.id) { self.saved.getting.push_back(s) } }
+                match self.saved.getting.len() { 0 => self.tell("Already downloaded"), 1 => self.tell("Downloading…"), n => self.tell(format!("Downloading {n} songs…")) }
+                self.keep();
+                if self.downloading { self.list_downloads() } else { self.download_next() }
+            }
+            Act::Delete(id) => { self.saved.downloads.retain(|(s, _)| s.id != id); store::delete_song(&id); self.keep(); self.list_downloads(); self.tell("Download removed") }
+            Act::SignIn => self.signing_in = true,
+            Act::SignOut => { account::sign_out(); self.account = None; self.fresh() }
+        }
+    }
+
+    /// Signed in or out: every page looks different now.
+    fn fresh(&mut self) { self.views.clear(); self.open(Place::Library) }
+
+    fn receive(&mut self, msg: Msg) {
+        match msg {
+            Msg::Page(id, page) => if let Some(v) = self.views.iter_mut().find(|v| v.id == id) { v.page = Some(page) },
+            Msg::Audio(id, song) if id == self.song_id => {
+                self.loading = false;
+                match song.and_then(|(data, length)| { self.length = length; self.player.load(data) }) {
+                    Ok(()) => {
+                        if self.session.listening() && self.host_now.is_some_and(|n| !n.playing) { self.error = self.player.toggle().err() }
+                        self.catch_up();
+                        let (song, length) = (self.queue[self.at].clone(), self.length); self.work(move || Msg::Lyrics(id, lyrics::fetch(&song, length)))
+                    }
+                    Err(e) => { self.error = Some(e); self.lyrics = Some(None) }
+                }
+            }
+            Msg::Lyrics(id, found) if id == self.song_id => self.lyrics = Some(found),
+            Msg::Radio(id, Ok(songs)) if id == self.queue_id => self.queue.extend(yt::new_songs(&self.queue, songs)),
+            Msg::Extra(id, what, result) if id == self.song_id => match result {
+                Err(e) => self.tell(e),
+                Ok(lines) => {
+                    if std::mem::take(&mut self.extra_pressed) && lines.iter().all(String::is_empty) { self.tell(match what { lyrics::Extra::Latin => "These lyrics are in Latin letters already", lyrics::Extra::Meaning => "These lyrics are in your language already" }) }
+                    self.extras[what as usize] = Some(lines);
+                }
+            },
+            Msg::Liked(id, Some(on)) if id == self.song_id => {
+                let song = self.queue[self.at].id.clone();
+                if if on { self.saved.likes.insert(song) } else { self.saved.likes.remove(&song) } { self.keep() }
+            }
+            Msg::Saved(song, result) => {
+                self.downloading = false;
+                match result {
+                    // the rest waits for the next download or the next start
+                    Err(e) if e == yt::OFFLINE => return self.tell("Downloads are waiting for the internet"),
+                    Ok(length) => self.saved.downloads.push((song, length)),
+                    Err(e) => self.tell(format!("{} wasn't downloaded. {e}", song.title)),
+                }
+                self.saved.getting.pop_front();
+                self.keep();
+                if self.saved.getting.is_empty() && self.notice.is_none() { self.tell("Downloaded") }
+                self.download_next();
+            }
+            Msg::Name(name) => self.account = name.filter(|_| account::signed_in()),
+            Msg::Notice(text) => self.tell(text),
+            _ => {}
+        }
+    }
+
+    fn together(&mut self) {
+        for ask in self.session.hear(self.wake()) {
+            match ask {
+                Ask::Follow { songs, now, turn } => self.follow(songs, now, turn),
+                Ask::Add { song, next, from } => { self.tell(format!("{from} added: {}", song.title)); self.act(if next { Act::Next(song) } else { Act::Queue(song) }) }
+                Ask::Knock => if self.on_stage() { self.tell("Someone wants to listen along. Close the lyrics to let them in") } else { self.side = Some(Side::Together) },
+            }
+        }
+        if self.session.role.is_none() { self.host_now = None; return }
+        self.session.tell(&self.queue, self.at, self.loading || self.player.playing(), self.player.position());
+        self.ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    /// Asks for romanized and translated lyrics once they're wanted and on screen.
+    fn ask_extras(&mut self) {
+        if self.side != Some(Side::Lyrics) { return }
+        let Some(Some(found)) = &self.lyrics else { return };
+        let (id, lines) = (self.song_id, found.lines.clone());
+        for (what, on) in [(lyrics::Extra::Latin, self.saved.romanize), (lyrics::Extra::Meaning, self.saved.translate)] {
+            if !on || self.extras_for[what as usize] == id { continue }
+            self.extras_for[what as usize] = id;
+            let lines = lines.clone();
+            self.work(move || Msg::Extra(id, what, lyrics::extra(&lines, what, &store::language())));
+        }
+    }
+}
+
+impl eframe::App for App {
+    // runs even while the window is minimized, so the next song still starts
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        while let Ok(m) = self.rx.try_recv() { self.receive(m) }
+        if let Err(e) = self.player.recover() { self.error = Some(e) }
+        // a guest waits for the host to move on
+        if self.player.finished() && !self.session.listening() { if self.repeat { self.error = self.player.restart().err() } else { self.next_song() } }
+        self.together();
+        self.ask_extras();
+        if self.unsaved.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) { self.unsaved = None; if let Err(e) = self.saved.save() { self.tell(e) } }
+        if self.unsaved.is_some() || self.notice.is_some() { ctx.request_repaint_after(Duration::from_millis(500)) }
+        // lyrics are always light on dark: they sit on the cover's colours
+        let light = !self.on_stage() && match self.saved.theme { 1 => true, 2 => false, _ => ctx.system_theme() == Some(egui::Theme::Light) };
+        let light = ctx.animate_value_with_time(egui::Id::unique("theme"), light as u8 as f32, ui::pace(0.35));
+        if self.light != Some(light) { self.light = Some(light); ui::colors(ctx, light); ctx.request_repaint() }
+        if self.player.playing() { ctx.request_repaint_after(Duration::from_millis(200)) }
+    }
+
+    fn clear_color(&self, look: &egui::Visuals) -> [f32; 4] { look.panel_fill.to_normalized_gamma_f32() }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.session.leave();
+        if self.unsaved.is_some() { let _ = self.saved.save(); }
+        // the goodbye goes out on its own thread
+        thread::sleep(Duration::from_millis(150));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.signing_in) && self.web.is_none() {
+            self.side = None;
+            match signin::SignIn::open(&*frame, ui::web_area(ui)) { Ok(w) => self.web = Some(w), Err(e) => self.tell(e) }
+        }
+        if self.web.as_ref().is_some_and(|w| w.done()) { self.web = None; self.ask_name(); self.fresh() }
+        let typing = ui.ctx().memory(|m| m.focused().is_some());
+        let key = ui.input_mut(|i| {
+            if !typing && i.consume_key(Modifiers::NONE, Key::Space) { Some(Act::Toggle) }
+            else if i.consume_key(Modifiers::CTRL, Key::ArrowRight) { Some(Act::Skip) }
+            else if i.consume_key(Modifiers::CTRL, Key::ArrowLeft) { Some(Act::Back) }
+            else if i.consume_key(Modifiers::ALT, Key::ArrowLeft) { Some(Act::Leave) }
+            else if i.consume_key(Modifiers::ALT, Key::ArrowRight) { Some(Act::Forward) }
+            else if i.consume_key(Modifiers::NONE, Key::F5) { Some(Act::Reload) }
+            else { None }
+        });
+        if let Some(act) = key.or(self.window(ui)) { self.act(act) }
+    }
+}
+
+fn shuffle<T>(list: &mut [T]) {
+    // std's hasher is seeded at random: enough for a playlist, no extra library
+    for i in (1..list.len()).rev() { list.swap(i, RandomState::new().hash_one(i) as usize % (i + 1)) }
+}
+
+fn main() -> eframe::Result {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the icon is built in");
+    let window = egui::ViewportBuilder::default().with_title("Kasic").with_app_id("app.kasic.desktop").with_icon(icon)
+        .with_inner_size([1180.0, 760.0]).with_min_inner_size([820.0, 480.0])
+        .with_decorations(false); // ui.rs draws the window's own buttons, so the page reaches the top edge
+    eframe::run_native("Kasic", eframe::NativeOptions { viewport: window, ..Default::default() }, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::yt;
+    use rodio::Source;
+    use std::time::Duration;
+
+    #[test] fn shuffle_keeps_every_song() {
+        let mut list: Vec<u32> = (0..200).collect();
+        super::shuffle(&mut list);
+        assert_ne!(list, (0..200).collect::<Vec<_>>());
+        list.sort();
+        assert_eq!(list, (0..200).collect::<Vec<_>>());
+    }
+
+    // These need the internet: `cargo test -- --ignored`
+    const SONG: &str = "45cYwDMibGo";
+
+    fn decodes_and_seeks(data: Vec<u8>, length: Duration) {
+        assert!(length.as_secs() > 200);
+        let mut s = crate::player::decode(data.into()).unwrap();
+        let rate = s.sample_rate().get() as usize * s.channels().get() as usize;
+        assert!(s.by_ref().take(rate * 5).any(|x| x.abs() > 0.01));
+        for from_end in [10, 60, 20] {
+            s.try_seek(length - Duration::from_secs(from_end)).unwrap();
+        }
+        let left = s.count() as f32 / rate as f32;
+        assert!((17.0..23.0).contains(&left), "{left} s left after going to 20 s before the end");
+    }
+
+    #[test] #[ignore] fn live_song() {
+        let (data, length) = yt::audio(SONG).unwrap();
+        decodes_and_seeks(data, length);
+    }
+
+    #[test] #[ignore] fn live_song_in_pieces() {
+        let (_, hls, length) = yt::links(SONG, &yt::visitor(false).unwrap()).unwrap();
+        decodes_and_seeks(yt::pieces(&hls.unwrap()).unwrap(), length);
+    }
+
+    #[test] #[ignore] fn live_lyrics_radio_and_home() {
+        let song = yt::Song { id: SONG.into(), title: "Come Together (2019 Mix)".into(), artist: "The Beatles".into(), thumb: None };
+        assert!(crate::lyrics::fetch(&song, Duration::from_secs(258)).unwrap().synced());
+        // the wrong video, so Unison has to find it by name, with word timing and both credits
+        let song = yt::Song { title: "Blinding Lights".into(), artist: "The Weeknd".into(), ..song };
+        let found = crate::lyrics::fetch(&song, Duration::from_secs(202)).unwrap();
+        assert!(found.lines.iter().any(|l| l.words.len() > 2) && found.credit.len() == 2, "{:?}", found.credit);
+        assert!(yt::radio(SONG).unwrap().len() > 10);
+        assert!(!yt::open(&yt::Place::Browse(crate::HOME.into(), None)).unwrap().shelves.is_empty());
+    }
+}

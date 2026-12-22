@@ -1,0 +1,133 @@
+//! What Kasic keeps on this PC, in %LOCALAPPDATA%\Kasic: settings, likes, downloads, and the sign-in, encrypted by Windows for this user.
+use crate::yt::Song;
+use serde_json::{Value, json};
+use std::{collections::{HashSet, VecDeque}, fs, path::PathBuf, ptr, time::Duration};
+use windows_sys::Win32::{Foundation::LocalFree, Globalization::GetUserDefaultLocaleName, Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData}};
+
+pub fn dir() -> PathBuf { PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Kasic") }
+
+/// Written beside the old file and swapped in, so a crash never leaves half a file.
+fn write(name: &str, data: &[u8]) -> std::io::Result<()> {
+    let path = dir().join(name);
+    fs::create_dir_all(path.parent().unwrap())?;
+    let new = path.with_extension("new");
+    fs::write(&new, data)?;
+    fs::rename(new, path)
+}
+
+/// shortcut: the last window to save wins when two are open; lock the file if that ever matters
+#[derive(Default)]
+pub struct Saved {
+    /// 0: as Windows, 1: light, 2: dark
+    pub theme: u8,
+    pub volume: f32,
+    /// what others see in Listen together
+    pub name: String,
+    /// host: ask before letting people in
+    pub approve: bool,
+    pub romanize: bool,
+    pub translate: bool,
+    pub likes: HashSet<String>,
+    /// oldest first, with their lengths
+    pub downloads: Vec<(Song, Duration)>,
+    /// still to be downloaded, also after a restart
+    pub getting: VecDeque<Song>,
+}
+
+impl Saved {
+    pub fn load() -> Self {
+        Self::from(&fs::read(dir().join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+    }
+
+    fn from(v: &Value) -> Self {
+        let song = |d: &Value| Some(Song {
+            id: d["id"].as_str().filter(|i| safe(i))?.into(), title: d["title"].as_str()?.into(), artist: d["artist"].as_str()?.into(), thumb: d["thumb"].as_str().map(Into::into),
+        });
+        let list = |k: &str| v[k].as_array().into_iter().flatten();
+        Saved {
+            theme: v["theme"].as_u64().unwrap_or(0).min(2) as u8,
+            volume: (v["volume"].as_f64().unwrap_or(0.8) as f32).clamp(0.0, 1.0),
+            name: v["name"].as_str().unwrap_or("").into(),
+            approve: v["approve"].as_bool().unwrap_or(true),
+            romanize: v["romanize"] == true,
+            translate: v["translate"] == true,
+            likes: list("likes").filter_map(|i| Some(i.as_str()?.to_string())).collect(),
+            downloads: list("downloads").filter_map(|d| Some((song(d)?, Duration::from_secs(d["seconds"].as_u64()?)))).collect(),
+            getting: list("getting").filter_map(song).collect(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        let song = |s: &Song| json!({"id": s.id, "title": s.title, "artist": s.artist, "thumb": s.thumb});
+        json!({"theme": self.theme, "volume": self.volume, "name": self.name, "approve": self.approve, "romanize": self.romanize, "translate": self.translate, "likes": self.likes,
+            "downloads": self.downloads.iter().map(|(s, d)| { let mut o = song(s); o["seconds"] = d.as_secs().into(); o }).collect::<Vec<_>>(),
+            "getting": self.getting.iter().map(song).collect::<Vec<_>>()})
+    }
+
+    pub fn save(&self) -> Result<(), String> { write("settings.json", self.json().to_string().as_bytes()).map_err(|e| format!("Kasic couldn't save its settings: {e}")) }
+    pub fn download(&self, id: &str) -> Option<Duration> { self.downloads.iter().find(|(s, _)| s.id == id).map(|(_, d)| *d) }
+}
+
+/// Song ids become file names: only what YouTube's ids are made of.
+fn safe(id: &str) -> bool { id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+
+fn song_file(id: &str) -> Option<PathBuf> { safe(id).then(|| PathBuf::from("downloads").join(format!("{id}.audio"))) }
+pub fn read_song(id: &str) -> Option<Vec<u8>> { fs::read(dir().join(song_file(id)?)).ok() }
+pub fn delete_song(id: &str) { if let Some(f) = song_file(id) { let _ = fs::remove_file(dir().join(f)); } }
+pub fn write_song(id: &str, data: &[u8]) -> Result<(), String> {
+    let file = song_file(id).ok_or("This song can't be saved.")?;
+    write(file.to_str().unwrap(), data).map_err(|e| format!("Couldn't save the song: {e}"))
+}
+
+pub fn save_account(cookies: &str) {
+    if cookies.is_empty() { let _ = fs::remove_file(dir().join("account")); return }
+    if let Some(sealed) = seal(cookies.as_bytes(), true) { let _ = write("account", &sealed); }
+}
+pub fn load_account() -> String {
+    fs::read(dir().join("account")).ok().and_then(|b| seal(&b, false)).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
+}
+
+/// Windows' own encryption: only this Windows user can open it again.
+fn seal(data: &[u8], lock: bool) -> Option<Vec<u8>> {
+    let from = CRYPT_INTEGER_BLOB { cbData: data.len().try_into().ok()?, pbData: data.as_ptr() as *mut u8 };
+    let mut to = CRYPT_INTEGER_BLOB { cbData: 0, pbData: ptr::null_mut() };
+    // SAFETY: both blobs outlive the call; Windows allocates `to`, which is copied and freed here
+    unsafe {
+        let ok = if lock { CryptProtectData(&from, ptr::null(), ptr::null(), ptr::null(), ptr::null(), 0, &mut to) }
+            else { CryptUnprotectData(&from, ptr::null_mut(), ptr::null(), ptr::null(), ptr::null(), 0, &mut to) };
+        if ok == 0 { return None }
+        let out = std::slice::from_raw_parts(to.pbData, to.cbData as usize).to_vec();
+        LocalFree(to.pbData.cast());
+        Some(out)
+    }
+}
+
+/// The language Windows is set to, as Google Translate names it.
+pub fn language() -> String {
+    let mut name = [0u16; 85];
+    // SAFETY: the buffer is as long as said
+    let n = unsafe { GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32) };
+    let name = String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize]);
+    if name.starts_with("zh") { return if name.contains("TW") || name.contains("HK") || name.contains("Hant") { "zh-TW" } else { "zh-CN" }.into() }
+    name.split('-').next().filter(|l| !l.is_empty()).unwrap_or("en").into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn settings_come_back() {
+        let song = |id: &str| (Song { id: id.into(), title: "T".into(), artist: "A".into(), thumb: None }, Duration::from_secs(9));
+        let s = Saved { theme: 1, volume: 0.5, approve: false, translate: true, likes: ["x".to_string()].into(), downloads: vec![song("abcdefghi-_"), song("../../evil!")], getting: [song("12345678901").0].into(), ..Default::default() };
+        let back = Saved::from(&s.json());
+        assert_eq!((back.theme, back.volume, back.approve, back.translate, back.likes.len()), (1, 0.5, false, true, 1));
+        assert_eq!(back.downloads, vec![song("abcdefghi-_")]); // a name that isn't a YouTube id never becomes a path
+        assert_eq!(back.getting, [song("12345678901").0]);
+        assert!(Saved::from(&Value::Null).approve && song_file("..\\account").is_none());
+    }
+    #[test] fn sign_in_is_encrypted() {
+        let sealed = seal(b"SAPISID=secret", true).unwrap();
+        assert!(!sealed.windows(6).any(|w| w == b"secret"));
+        assert_eq!(seal(&sealed, false).unwrap(), b"SAPISID=secret");
+        assert!(seal(b"nonsense", false).is_none());
+    }
+}

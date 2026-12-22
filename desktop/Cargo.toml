@@ -1,0 +1,28 @@
+[package]
+name = "kasic-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Kasic for the desktop: YouTube Music, in black and white"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+regex = "1"
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp4"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# Windows' own TLS: no C compiler needed to build
+ureq = { version = "3.6.0", default-features = false, features = ["gzip", "json", "native-tls"] }
+
+# Listen together
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "native-tls"] }
+# Google's sign-in page, in Windows' own WebView2
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+lto = true
+strip = true
+
+[build-dependencies]
+winresource = "0.1.34"

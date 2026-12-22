@@ -1,0 +1,40 @@
+# Kasic for desktop
+
+Kasic for Windows, written in Rust: YouTube Music in black and white, light or dark, with or without an account.
+Home, Explore, search, albums, playlists and artists; a queue that goes on with similar songs; lyrics that follow along.
+
+- **Sign in** (optional) with Google's own page, for your playlists, liked songs and history. The sign-in stays on this PC, encrypted by Windows for your user.
+- **Downloads** play without internet.
+- **Listen together** with friends on PC or phone: start a session, or paste an invite.
+- **Romanize** and **Translate** in the lyrics add lines in Latin letters or in Windows' language. They send the lyrics to Google Translate, and only while switched on.
+
+Settings, likes and downloads are in `%LOCALAPPDATA%\Kasic`.
+
+| Keys | |
+|---|---|
+| Space | play or pause |
+| Ctrl + ← / → | previous or next song |
+| Ctrl + F | search |
+| Alt + ← / → | back or forward |
+| F5 | reload the page |
+| Esc | close the lyrics |
+
+Right-click a song, or use its ··· button, for Play next, Add to queue and Download.
+
+## Build
+
+```
+cargo build --release      # target/release/kasic-desktop.exe
+cargo test                 # add -- --ignored for the tests that need the internet
+makensis installer.nsi     # target/Kasic-<version>-setup.exe, needs NSIS 3
+```
+
+`kasic-desktop.exe` needs `WebView2Loader.dll` beside it; the installer brings it along.
+
+Without the Windows SDK, use Rust's own linker: `rustup override set stable-x86_64-pc-windows-gnu`, with MinGW's `windres` on the PATH for the icon.
+
+`src/yt.rs` talks to YouTube Music, `src/lyrics.rs` finds lyrics, `src/player.rs` plays, `src/art.rs` loads covers, `src/account.rs` and `src/signin.rs` handle the Google sign-in, `src/session.rs` is Listen together, `src/store.rs` keeps files on this PC, `src/ui.rs` draws the window and `src/main.rs` ties them together.
+
+Lyrics come from [Unison](https://unison.betterlyrics.org) (word by word, credited under each song as it asks), LRCLIB or YouTube Music.
+
+Icons: [Phosphor Icons](https://phosphoricons.com) (MIT), packed as a font in `assets/icons.ttf`. GPL-3.0, like the Android app.

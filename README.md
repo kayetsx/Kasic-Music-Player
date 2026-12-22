@@ -48,6 +48,10 @@ cd Kasic-Music-Player
 
 The APK lands in `app/build/outputs/apk/debug/`.
 
+## Desktop
+
+Kasic for Windows, written in Rust, is in [`desktop/`](desktop/README.md).
+
 ## How it works
 
 | Part | Where |
