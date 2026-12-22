@@ -11,6 +11,8 @@ const HOST = process.env.HOST; // on the server: 127.0.0.1, behind nginx, which 
 const GRACE_MS = Number(process.env.GRACE_MS ?? 30_000);
 // a room keeps up to MAX_BYTES of queue: MAX_ROOMS * MAX_BYTES must stay well under the service's MemoryMax
 const MAX_ROOMS = 200, MAX_GUESTS = 20, MAX_WAITING = 10, MAX_TICKETS = 100;
+const MAX_UNSENT = 1_000_000; // bytes waiting for a phone that stopped reading, before it is dropped
+const SILENT_MS = 120_000; // a phone that answers no ping for this long is gone, even if its connection never closed
 const MAX_ITEMS = 500, MAX_BYTES = 256 * 1024; // the first 0.2 build sends up to 500 songs at once
 const TOKEN = /^[A-Za-z0-9_-]{22}$/; // 16 random bytes, base64url
 const rooms = new Map(); // token -> { host, secret, approve, guests: Map<id, {ws, name, ticket}>, waiting: same, tickets: Map<ticket, name>, state, gone }
@@ -18,7 +20,11 @@ let nextId = 1;
 
 const random = () => randomBytes(16).toString("base64url");
 const same = (a, b) => TOKEN.test(a) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const send = (ws, o) => { if (ws?.readyState === 1) ws.send(typeof o === "string" ? o : JSON.stringify(o)); };
+const send = (ws, o) => {
+  if (ws?.readyState !== 1) return;
+  if (ws.bufferedAmount > MAX_UNSENT) return ws.terminate();
+  ws.send(typeof o === "string" ? o : JSON.stringify(o));
+};
 const people = (map) => [...map].map(([id, g]) => ({ id, name: g.name }));
 const roster = (room) => send(room.host, { t: "roster", guests: people(room.guests), waiting: people(room.waiting), approve: room.approve });
 const num = (v) => (Number.isFinite(v) ? v : 0);
@@ -26,7 +32,9 @@ const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
 /** A queue item rebuilt from the fields the phones use, so nothing else passes through. */
 const item = (o) => ({ url: str(o?.url, 100), title: str(o?.title, 300), artist: str(o?.artist, 300), thumb: str(o?.thumb, 500) });
 
-function refuse(ws, m) { send(ws, { t: "error", m }); ws.close(); }
+function refuse(ws, m, gone) { send(ws, { t: "error", m, gone }); ws.close(); }
+/** The session is over for good (tokens are never used twice): `gone` tells the phone to forget the link. */
+const notFound = (ws) => refuse(ws, "Link not found. This session has ended.", true);
 
 function letIn(room, id, token) {
   const g = room.waiting.get(id);
@@ -45,9 +53,13 @@ function end(room, token) {
   rooms.delete(token);
 }
 
-export function start(port = PORT, host = HOST, grace = GRACE_MS) {
+export function start(port = PORT, host = HOST, grace = GRACE_MS, silent = SILENT_MS) {
   const wss = new WebSocketServer({ port, host, maxPayload: MAX_BYTES });
+  const sweep = setInterval(() => { for (const ws of wss.clients) { if (Date.now() - ws.heard > silent) ws.terminate(); else ws.ping(); } }, silent / 4);
+  wss.on("close", () => clearInterval(sweep));
   wss.on("connection", (ws, req) => {
+    ws.heard = Date.now();
+    ws.on("pong", () => { ws.heard = Date.now(); }); // answered by the WebSocket library, also when the app itself sleeps
     // a broken socket must not take the whole relay down
     ws.on("error", () => ws.terminate());
     const q = new URLSearchParams((req.url ?? "").split("?")[1] ?? "");
@@ -56,7 +68,7 @@ export function start(port = PORT, host = HOST, grace = GRACE_MS) {
     if (isHost && q.has("resume")) {
       token = q.get("resume");
       room = rooms.get(token);
-      if (!room || !same(q.get("secret"), room.secret)) return refuse(ws, "The session has ended");
+      if (!room || !same(q.get("secret"), room.secret)) return notFound(ws);
       clearTimeout(room.gone);
       // the old connection may still look open here after the phone changed networks
       const old = room.host;
@@ -73,12 +85,12 @@ export function start(port = PORT, host = HOST, grace = GRACE_MS) {
     } else {
       token = q.get("code");
       room = rooms.get(token);
-      if (!room) return refuse(ws, "This invite has ended or isn't valid");
+      if (!room) return notFound(ws);
       // let in before and dropped: no need to ask the host again
       const ticket = q.get("ticket");
       const back = room.tickets.get(ticket);
       if (back) for (const [oldId, g] of room.guests) if (g.ticket === ticket) { room.guests.delete(oldId); g.ws.terminate(); }
-      if (room.guests.size >= MAX_GUESTS || room.waiting.size >= MAX_WAITING) return refuse(ws, "This session is full");
+      if (room.guests.size >= MAX_GUESTS || (!back && room.waiting.size >= MAX_WAITING)) return refuse(ws, "This session is full");
       id = nextId++;
       const name = back ?? ((q.get("name") ?? "").replace(/\s+/g, " ").trim().slice(0, 40) || "Someone");
       room.waiting.set(id, { ws, name, ticket: back ? ticket : random() });
@@ -126,7 +138,7 @@ export function start(port = PORT, host = HOST, grace = GRACE_MS) {
       }
     };
     // whatever a message breaks, only its own connection pays for it
-    ws.on("message", (data) => { try { handle(JSON.parse(data)); } catch { ws.terminate(); } });
+    ws.on("message", (data) => { ws.heard = Date.now(); try { handle(JSON.parse(data)); } catch { ws.terminate(); } });
 
     ws.on("close", (code) => {
       if (!isHost) { if (room.guests.delete(id) || room.waiting.delete(id)) roster(room); return; }

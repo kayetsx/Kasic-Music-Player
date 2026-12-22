@@ -42,7 +42,7 @@ host.send({ t: "admit", id: k2.waiting[0].id, ok: false });
 assert.equal((await until(bob, "error")).m, "The host didn't let you in");
 
 // wrong or guessed codes get nothing
-for (const q of ["code=ZZZZZ", "code=" + "A".repeat(22)]) assert.equal((await until(await open(q), "error")).m, "This invite has ended or isn't valid");
+for (const q of ["code=ZZZZZ", "code=" + "A".repeat(22)]) assert.equal((await until(await open(q), "error")).m, "Link not found. This session has ended.");
 
 // kick, then end
 host.send({ t: "kick", id: knock.waiting[0].id });
@@ -70,6 +70,9 @@ const cara = await open(`code=${code}&name=Cara`);
 await until(cara, "waiting");
 host.w.close(1000);
 await until(cara, "end");
+// an ended session's link is dead for good
+const dead = await until(await open(`code=${code}&name=Cara`), "error");
+assert.equal(dead.m, "Link not found. This session has ended."); assert.equal(dead.gone, true);
 
 // a dropped host: guests stay, a wrong secret gets nothing, the right one takes the session back
 const h = await open("role=host&approve=0");
@@ -77,8 +80,8 @@ const s1 = await until(h, "hello");
 const gil = await open(`code=${s1.code}&name=Gil`);
 const { ticket } = await until(gil, "hello");
 h.w.terminate();
-assert.equal((await until(await open(`role=host&resume=${s1.code}&secret=${"A".repeat(22)}`), "error")).m, "The session has ended");
-assert.equal((await until(await open(`role=host&resume=${s1.code}`), "error")).m, "The session has ended");
+assert.equal((await until(await open(`role=host&resume=${s1.code}&secret=${"A".repeat(22)}`), "error")).gone, true);
+assert.equal((await until(await open(`role=host&resume=${s1.code}`), "error")).gone, true);
 const h2 = await open(`role=host&resume=${s1.code}&secret=${s1.secret}`);
 assert.equal((await until(h2, "hello")).code, s1.code);
 await new Promise((r) => setTimeout(r, 400)); // past the grace time: coming back cancelled it
@@ -92,16 +95,44 @@ h3.send({ t: "approve", on: true });
 const gil2 = await open(`code=${s1.code}&name=Other&ticket=${ticket}`);
 await until(gil2, "hello");
 await until(h3, "roster", (m) => m.approve && m.guests.length === 1 && m.guests[0].name === "Gil");
+// even while strangers fill the waiting room
+const strangers = [];
+for (let i = 0; i < 10; i++) strangers.push(await open(`code=${s1.code}&name=S${i}`));
+await until(h3, "roster", (m) => m.waiting.length === 10);
+assert.match((await until(await open(`code=${s1.code}`), "error")).m, /full/);
+gil2.w.terminate();
+h3.inbox.length = 0; // only guest lists from here on
+const gil2b = await open(`code=${s1.code}&ticket=${ticket}`);
+await until(gil2b, "hello");
+for (const s of strangers) s.w.terminate();
+const { guests } = await until(h3, "roster", (m) => m.waiting.length === 0 && m.guests.length === 1);
 // but not after being removed
-const { guests } = await (async () => { h3.send({ t: "approve", on: true }); return until(h3, "roster"); })();
 h3.send({ t: "kick", id: guests[0].id });
-await until(gil2, "error");
+await until(gil2b, "error");
 const gil3 = await open(`code=${s1.code}&name=Gil&ticket=${ticket}`);
 await until(gil3, "waiting");
 
 // a host that never comes back ends it
 h3.w.terminate();
 await until(gil3, "end");
+
+// a guest that stops reading is dropped, instead of its unsent messages piling up
+const big = await open("role=host&approve=0");
+const slow = await open(`code=${(await until(big, "hello")).code}`);
+await until(big, "roster", (m) => m.guests.length === 1);
+slow.w._socket.pause();
+const items = Array.from({ length: 240 }, () => ({ url: "u".repeat(100), title: "t".repeat(300), artist: "a".repeat(300), thumb: "h".repeat(250) }));
+for (let i = 0; i < 100; i++) { big.send({ t: "state", items }); await new Promise((r) => setTimeout(r, 2)); }
+await until(big, "roster", (m) => m.guests.length === 0);
+big.w.close(1000);
+
+// a phone that goes silent without closing is dropped; one that answers pings stays
+start(8798, undefined, 300, 200);
+const connect = (autoPong) => new Promise((ok) => { const w = new WebSocket("ws://localhost:8798/?role=host", { autoPong }); w.on("open", () => ok(w)); });
+const mute = await connect(false), alive = await connect(true);
+await new Promise((r) => mute.on("close", r));
+await new Promise((r) => setTimeout(r, 300));
+assert.equal(alive.readyState, WebSocket.OPEN);
 
 // full relay: the next host is told so
 const hosts = [];

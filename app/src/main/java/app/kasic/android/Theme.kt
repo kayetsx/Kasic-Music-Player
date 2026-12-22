@@ -18,7 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-// Kasic design tokens: "liner notes". Every colour and face the screens use comes from here. Reasons in DESIGN.md.
+// Kasic design tokens: "liner notes". Every colour and face the screens use comes from here.
 
 class Palette(val bg: Color, val panel: Color, val rule: Color, val paper: Color, val dim: Color, val accent: Color, val dark: Boolean)
 

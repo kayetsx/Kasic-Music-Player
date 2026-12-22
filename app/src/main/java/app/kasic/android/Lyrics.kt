@@ -100,9 +100,11 @@ object Lyrics {
 
     private val ttmlLine = Regex("""<p\b[^>]*\bbegin="([^"]+)"[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
     private val tag = Regex("<[^>]+>")
+    private val charCode = Regex("&#(\\d{1,4}|x[0-9a-fA-F]{1,4});")
 
     fun parseTtml(text: String): List<LyricLine> = ttmlLine.findAll(text).map { m ->
-        val words = m.groupValues[2].replace(tag, "").replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\"")
+        val words = m.groupValues[2].replace(tag, "").replace(charCode) { c -> c.groupValues[1].let { if (it[0] == 'x') it.drop(1).toInt(16) else it.toInt() }.toChar().toString() }
+            .replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
             .replace(Regex("\\s+"), " ").trim()
         LyricLine(ttmlTime(m.groupValues[1]), words)
     }.toList()

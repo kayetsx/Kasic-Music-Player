@@ -8,6 +8,8 @@ object Likes {
     private val prefs get() = Solver.app.getSharedPreferences("likes", android.content.Context.MODE_PRIVATE)
     private val liked = mutableStateMapOf<String, Boolean>()
     private var loaded = false
+    /** likes tapped so far */
+    @Volatile private var taps = 0
 
     private fun load() {
         if (loaded) return
@@ -24,7 +26,9 @@ object Likes {
         if (!Account.signedIn) return
         load()
         val v = id(url)
+        val before = taps
         val on = runCatching { InnerTube.likeStatus(v) }.getOrNull() ?: return
+        if (taps != before) return // tapped while waiting: this answer is older than the tap
         if (on) liked[v] = true else liked.remove(v)
         prefs.edit().putStringSet("ids", liked.keys.toSet()).apply()
     }
@@ -32,6 +36,7 @@ object Likes {
     /** Flips the like; returns an error message for the account call, or null. */
     fun toggle(url: String, onError: (String) -> Unit = {}) {
         load()
+        taps++
         val v = id(url)
         val on = liked[v] != true
         if (on) liked[v] = true else liked.remove(v)

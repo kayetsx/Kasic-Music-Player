@@ -17,7 +17,7 @@ A free, black-and-white music player for Android that plays YouTube Music. Searc
 - **Search** songs, artists, albums and playlists, with filters, suggestions and recent searches
 - **Explore** new releases, charts, moods and genres
 - **Synced lyrics** that follow the song line by line (BetterLyrics, LRCLIB)
-- **Downloads** for offline listening, with live progress, resumed if Android closes the app
+- **Downloads** for offline listening, with live progress, started again if Android closes the app
 - **Listen together**: share an invite link and play the same song at the same moment on several phones. The host chooses who gets in (or lets anyone with the link in), and guests can add songs to the host's queue
 - **Up next** queue: drag to reorder, remove songs, radio keeps it going
 - **Sleep timer**: 15 to 60 minutes, or the end of the song
@@ -33,7 +33,7 @@ Kasic isn't on the Play Store. Download the APK from [Releases](https://github.c
 From a computer, with USB debugging on:
 
 ```sh
-adb install -r kasic-0.2.apk
+adb install -r kasic-0.3.apk
 ```
 
 ## Build
@@ -69,7 +69,6 @@ The APK lands in `app/build/outputs/apk/debug/`.
 Issues and pull requests are welcome. Keep changes small and focused, and check that `./gradlew assembleDebug` passes. Some ideas:
 
 - HLS fallback for networks where YouTube cuts stream files short
-- Tests for the InnerTube response parsing
 - Translations
 
 ## License

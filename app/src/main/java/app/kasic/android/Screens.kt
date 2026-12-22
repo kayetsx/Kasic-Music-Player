@@ -49,8 +49,6 @@ import kotlinx.coroutines.withContext
 /** Pages already loaded this session, so going back or switching tabs doesn't reload them. */
 object Pages {
     val cache = mutableMapOf<Target, Page>()
-    /** each page's scroll position, so tabs and Back return to where you were */
-    val scroll = java.util.IdentityHashMap<Page, androidx.compose.foundation.lazy.LazyListState>()
     /** a page made on the phone (a shelf's full list, Downloads): opened like any other */
     fun local(page: Page): Target = Target("local:" + System.identityHashCode(page)).also { cache[it] = page }
 }
@@ -122,8 +120,7 @@ fun PageContent(source: Page, actions: Actions, showHeader: Boolean, top: LazyLi
         }) })
     }
     val pageSongs = page.shelves.filter { it.kind == ShelfKind.LIST }.flatMap { s -> s.items.filter { it.isSong } }.map { it.toSong() }
-    val state = remember(source) { Pages.scroll.getOrPut(source) { androidx.compose.foundation.lazy.LazyListState() } }
-    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = source.scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
         top()
         if (showHeader) item { if (page.artist) ArtistHeader(page, pageSongs, actions) else PageHeader(page, pageSongs, actions) }
         page.shelves.forEachIndexed { s, shelf ->
@@ -325,9 +322,9 @@ class SearchState {
 
 private val filterNames = listOf("All", "Songs", "Artists", "Albums", "Playlists")
 
+/** [scope] outlives this tab, so a search still finishes after leaving it. */
 @Composable
-fun SearchScreen(s: SearchState, actions: Actions) {
-    val scope = rememberCoroutineScope()
+fun SearchScreen(s: SearchState, actions: Actions, scope: kotlinx.coroutines.CoroutineScope) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     fun search() {

@@ -34,6 +34,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -107,6 +108,10 @@ object Session {
     /** The address that brings this phone back into its session after a dropped connection; null until it's in or waiting. */
     private var comeBack: String? = null
     private var joinUrl = ""
+    private var joinToken = ""
+    /** Invites whose session is over: their links can't be joined again. */
+    private val ended = mutableStateListOf<String>()
+    fun isEnded(token: String) = token in ended
     private var tries = 0
     // what the host last sent, to send again only when something changed
     private var sentQueue: List<String> = emptyList()
@@ -116,6 +121,8 @@ object Session {
     private var sentAt = 0L
     // the queue a guest last received (state messages leave it out when it hasn't changed)
     private var gotItems: List<MediaItem> = emptyList()
+    /** Guest: whether the host was playing, as last heard. */
+    private var hostPlaying: Boolean? = null
 
     fun link() = code?.let { "$SITE/join#$it" }
 
@@ -131,6 +138,7 @@ object Session {
     fun join(token: String, name: String) {
         val n = name.trim().take(40).ifEmpty { joinName() }
         prefs.edit().putString("name", n).apply()
+        joinToken = token
         joinUrl = "$RELAY?code=$token&name=${android.net.Uri.encode(n)}"
         open(joinUrl, Role.GUEST)
         invite = null
@@ -150,8 +158,9 @@ object Session {
     private fun reset() {
         main.removeCallbacks(reconnect); comeBack = null; tries = 0
         if (role != null) Solver.app.stopService(Intent(Solver.app, SessionService::class.java))
+        if (role == Role.HOST) code?.let(ended::add)
         ws = null; role = null; code = null; waitingRoom = false; guests = emptyList(); waiting = emptyList()
-        sentQueue = emptyList(); sentIndex = -1; gotItems = emptyList()
+        sentQueue = emptyList(); sentIndex = -1; gotItems = emptyList(); hostPlaying = null
     }
 
     private fun now() = System.currentTimeMillis() + offset
@@ -216,8 +225,8 @@ object Session {
                 approve = m.optBoolean("approve", approve)
                 if (waiting.isNotEmpty()) sheetOpen = true // someone is knocking: show who
             }
-            "error" -> { reset(); status = m.optString("m") }
-            "end" -> { reset(); status = "The host ended the session" }
+            "error" -> { if (role == Role.GUEST && m.optBoolean("gone")) ended.add(joinToken); reset(); status = m.optString("m") }
+            "end" -> { ended.add(joinToken); reset(); status = "The host ended the session" }
             "state" -> if (role == Role.GUEST && !waitingRoom) follow(m)
             "add" -> if (role == Role.HOST) m.optJSONObject("item")?.let(::item)?.let { item ->
                 val p = player ?: return
@@ -244,7 +253,9 @@ object Session {
             Plan.SEEK -> p.seekTo(index, pos)
             Plan.KEEP -> {}
         }
-        p.playWhenReady = playing
+        // only when the host's own play/pause changes: a guest paused here (headphones unplugged, sleep timer) stays paused
+        if (playing != hostPlaying) p.playWhenReady = playing
+        hostPlaying = playing
     }
 
     enum class Plan { KEEP, SEEK, REPLACE }
@@ -362,7 +373,9 @@ fun SessionSheet() {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var typed by remember(Session.invite) { mutableStateOf(Session.invite ?: "") }
-    val token = Session.parseInvite(typed)
+    val found = Session.parseInvite(typed)
+    val ended = found != null && Session.isEnded(found)
+    val token = found.takeUnless { ended }
     // open all the way: half a sheet hides the buttons that matter
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet({ Session.sheetOpen = false }, sheetState = state, containerColor = Panel, shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp), dragHandle = {
@@ -375,7 +388,7 @@ fun SessionSheet() {
                 Session.waitingRoom -> "Waiting for the host to let you in…"
                 Session.role == Session.Role.GUEST && Session.code != null -> "You're listening along. Songs you pick go to the host's queue, and the host controls play and pause."
                 Session.role != null -> "Connecting…"
-                Session.invite != null -> "A friend invited you to listen along. Ask to join, and they'll let you in."
+                Session.invite != null && !ended -> "A friend invited you to listen along. Ask to join, and they'll let you in."
                 else -> "Hear the same song at the same moment as your friends. Every phone plays the music itself, so it sounds as good as on your own."
             }
             Text(sub, Modifier.padding(top = 4.dp), color = Dim, style = MaterialTheme.typography.bodyMedium)
@@ -395,7 +408,7 @@ fun SessionSheet() {
                         Field(typed, { typed = it }, "Paste the invite link", Modifier.weight(1f), ImeAction.Next)
                         if (typed.isEmpty()) Pill("Paste", primary = false) { typed = clipboard.getText()?.text ?: "" }
                     }
-                    if (typed.isNotEmpty() && token == null) Text("That doesn't look like a Kasic invite link", Modifier.padding(top = 6.dp, start = 16.dp), color = Dim, style = MaterialTheme.typography.bodySmall)
+                    if (typed.isNotEmpty() && token == null) Text(if (ended) "Link not found. That session has ended: ask for a new invite." else "That doesn't look like a Kasic invite link", Modifier.padding(top = 6.dp, start = 16.dp), color = Dim, style = MaterialTheme.typography.bodySmall)
                     if (token != null) {
                         Label("Join as")
                         Field(name, { name = it.take(40) }, "Your name", Modifier.fillMaxWidth(), ImeAction.Go) { joinNow() }

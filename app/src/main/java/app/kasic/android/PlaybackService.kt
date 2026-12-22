@@ -55,6 +55,9 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK) // keep loading the next song with the screen off
             .build()
         player.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) { Sleep.afterSong = false; player.pauseAtEndOfMediaItems = false }
+            }
             override fun onPlayerError(error: PlaybackException) {
                 // YouTube refused this source (403): switch the song to the next source and carry on from the same spot
                 val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
@@ -92,11 +95,11 @@ class PlaybackService : MediaSessionService() {
             val p = session?.player ?: return
             Session.tick()
             Sleep.at?.let { if (System.currentTimeMillis() >= it) { p.pause(); Sleep.at = null } }
-            Sleep.afterSong?.let { if (p.currentMediaItem?.mediaId != it) { p.pause(); Sleep.afterSong = null } }
+            (p as ExoPlayer).pauseAtEndOfMediaItems = Sleep.afterSong
             // on the last song of the queue, add its song radio so the music keeps going
             val url = p.currentMediaItem?.mediaId
             val id = url?.let { runCatching { it.toUri().getQueryParameter("v") }.getOrNull() }
-            val last = id != null && p.currentMediaItemIndex == p.mediaItemCount - 1 && p.repeatMode == Player.REPEAT_MODE_OFF && Session.role != Session.Role.GUEST
+            val last = id != null && !p.hasNextMediaItem() && p.repeatMode == Player.REPEAT_MODE_OFF && Session.role != Session.Role.GUEST
             if (!last) radioAsked = null
             else if (radioAsked != id) {
                 radioAsked = id

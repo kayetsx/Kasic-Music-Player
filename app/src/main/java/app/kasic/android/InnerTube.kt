@@ -11,10 +11,12 @@ import java.util.Locale
 data class Item(
     val title: String, val subtitle: String, val thumb: String?, val videoId: String?, val browseId: String?, val round: Boolean,
     val params: String? = null, val color: Long? = null, val icon: String? = null,
+    /** as linked in the subtitle; null when nothing there links to an artist */
+    val artist: String? = null,
 ) {
     val isSong get() = videoId != null && browseId == null
-    // subtitles read like "Song • Artist • Album • 3:12"; the artist is the first part that isn't a type word
-    fun toSong() = Song(title, subtitle.split(" • ").firstOrNull { it !in typeWords } ?: "", "https://www.youtube.com/watch?v=$videoId", thumb, 0)
+    // with no linked artist: subtitles read like "Song • Artist • Album • 3:12", so it's the first part that isn't a type word
+    fun toSong() = Song(title, artist ?: subtitle.split(" • ").firstOrNull { it !in typeWords } ?: "", "https://www.youtube.com/watch?v=$videoId", thumb, 0)
     val target get() = browseId?.let { Target(it, params) }
 }
 
@@ -25,7 +27,10 @@ data class Target(val browseId: String, val params: String? = null)
 
 enum class ShelfKind { CAROUSEL, LIST, GRID }
 data class Shelf(val title: String, val items: List<Item>, val kind: ShelfKind, val more: Target? = null)
-data class Page(val title: String, val subtitle: String, val thumb: String?, val shelves: List<Shelf>, val artist: Boolean = false, val byline: String = "")
+data class Page(val title: String, val subtitle: String, val thumb: String?, val shelves: List<Shelf>, val artist: Boolean = false, val byline: String = "") {
+    /** where the page was scrolled to, so tabs and Back return there */
+    val scroll by lazy { androidx.compose.foundation.lazy.LazyListState() }
+}
 data class AccountInfo(val name: String, val photo: String?)
 
 /** YouTube Music's own web API (the WEB_REMIX client music.youtube.com uses), signed in when [Account] is. */
@@ -62,7 +67,7 @@ object InnerTube {
         if (!t.browseId.startsWith("VL")) return page
         // a playlist sends ~100 songs at a time: fetch the rest, up to 1,000
         val more = mutableListOf<Item>()
-        var token = continuation(json)
+        var token = firstMore(json)
         var n = 0
         while (token != null && n++ < 10) {
             val next = runCatching { post("browse", JSONObject().put("continuation", token)) }.getOrNull() ?: break
@@ -76,7 +81,10 @@ object InnerTube {
         return page.copy(shelves = page.shelves.toMutableList().also { it[i] = it[i].copy(items = it[i].items + more) })
     }
 
-    private fun continuation(json: JSONObject): String? =
+    /** The token for a playlist's next songs. Only from its own shelf: another one on the page brings songs YouTube suggests adding. */
+    internal fun firstMore(json: JSONObject): String? = continuation(findObj(json, "musicPlaylistShelfRenderer"))
+
+    private fun continuation(json: JSONObject?): String? =
         (findObj(json, "continuationCommand")?.optString("token") ?: findObj(json, "nextContinuationData")?.optString("continuation"))?.ifEmpty { null }
 
     /** Whether the signed-in account has liked [videoId] (null when YouTube doesn't say). */
@@ -106,8 +114,10 @@ object InnerTube {
     val searchFilters = listOf(null, "EgWKAQIIAWoMEA4QChADEAQQCRAF", "EgWKAQIgAWoMEA4QChADEAQQCRAF", "EgWKAQIYAWoMEA4QChADEAQQCRAF", "EgWKAQIoAWoMEA4QChADEAQQCRAF")
 
     /** YouTube Music's own search: the top result (often the artist), then songs, artists, albums, playlists. */
-    fun search(query: String, params: String? = null): Page {
-        val json = post("search", JSONObject().put("query", query).apply { params?.let { put("params", it) } })
+    fun search(query: String, params: String? = null): Page =
+        parseSearch(post("search", JSONObject().put("query", query).apply { params?.let { put("params", it) } }))
+
+    internal fun parseSearch(json: JSONObject): Page {
         // Search answers with one result per section, each labelled "Song", "Artist", "Album"...: group them by that label
         val results = mutableListOf<Item>()
         (findObj(json, "sectionListRenderer")?.optJSONArray("contents"))?.let { list ->
@@ -136,7 +146,7 @@ object InnerTube {
         val top = Item(
             runs(title), if (browseId == null) sub.substringAfter(" \u2022 ", sub) else sub,
             (find(card.optJSONObject("thumbnail"), "thumbnails") as? JSONArray)?.lastUrl()?.let(::bigArt),
-            videoId, browseId, round = browseId?.startsWith("UC") == true, params = null, color = null,
+            videoId, browseId, round = browseId?.startsWith("UC") == true, artist = artistOf(card.optJSONObject("subtitle")),
         )
         return page.copy(shelves = listOf(Shelf("Top result", listOf(top), ShelfKind.LIST)) + page.shelves)
     }
@@ -222,14 +232,15 @@ object InnerTube {
             // an album's tracks leave the artist column empty and put the play count after it: drop that, the page fills in the artist
             val sub = if (texts.size > 2 && texts[1].isBlank()) "" else texts.drop(1).filter { it.isNotBlank() }.joinToString(" • ")
             Item(texts.firstOrNull() ?: "", sub, thumb,
-                videoId, browse?.optString("browseId")?.ifEmpty { null }, pageType == "MUSIC_PAGE_TYPE_ARTIST")
+                videoId, browse?.optString("browseId")?.ifEmpty { null }, pageType == "MUSIC_PAGE_TYPE_ARTIST",
+                artist = (1 until cols.length()).firstNotNullOfOrNull { artistOf(cols.getJSONObject(it).optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")) })
         } else {
             val watch = nav?.optJSONObject("watchEndpoint")
             val playlist = nav?.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId")?.ifEmpty { null }
             Item(o.text("title"), o.text("subtitle"), thumb,
                 watch?.optString("videoId")?.ifEmpty { null },
                 browse?.optString("browseId")?.ifEmpty { null } ?: playlist?.let { "VL$it" },
-                pageType == "MUSIC_PAGE_TYPE_ARTIST")
+                pageType == "MUSIC_PAGE_TYPE_ARTIST", artist = artistOf(o.optJSONObject("subtitle")))
         }
         return item.takeIf { it.title.isNotBlank() && (it.videoId != null || it.browseId != null) }
     }
@@ -240,6 +251,18 @@ object InnerTube {
     private fun JSONObject.text(key: String): String = optJSONObject(key)?.let { runs(it) } ?: ""
     private fun runs(o: JSONObject): String = o.optJSONArray("runs")?.let { r -> (0 until r.length()).joinToString("") { r.getJSONObject(it).optString("text") } }
         ?: o.optString("simpleText")
+    /** The part of a "Song • Artist • Album" text that links to an artist (or a channel), whatever the language. */
+    private fun artistOf(text: JSONObject?): String? {
+        val runs = text?.optJSONArray("runs") ?: return null
+        var part = ""; var linked = false
+        for (i in 0 until runs.length()) {
+            val run = runs.getJSONObject(i)
+            if (run.optString("text").trim() == "•") { if (linked) return part; part = ""; continue }
+            part += run.optString("text")
+            if (run.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId")?.startsWith("UC") == true) linked = true
+        }
+        return part.takeIf { linked }
+    }
     private fun JSONArray.lastUrl(): String? = if (length() == 0) null else getJSONObject(length() - 1).optString("url").ifEmpty { null }
 
     /** Every object under one of [keys], not looking inside the ones found. */

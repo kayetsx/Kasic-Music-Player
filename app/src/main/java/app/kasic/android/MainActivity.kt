@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         ThemeSetting.init(this)
         setContent { KasicTheme { Surface(color = Bg, contentColor = Paper) { App(controller); if (Session.sheetOpen) SessionSheet() } } }
-        openInvite(intent)
+        if (savedInstanceState == null) openInvite(intent) // not again when Android rebuilds the screen
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -128,13 +128,23 @@ fun Song.toMediaItem(): MediaItem = MediaItem.Builder().setMediaId(url).setUri(u
 /** What the screens show about the player, re-read a few times a second. */
 data class Now(
     val id: String?, val meta: MediaMetadata, val playing: Boolean, val buffering: Boolean,
-    val pos: Long, val dur: Long, val shuffle: Boolean, val repeat: Int, val index: Int, val count: Int,
+    val pos: Long, val dur: Long, val repeat: Int, val index: Int, val count: Int,
 )
 
 private fun MediaController.now() = Now(
     currentMediaItem?.mediaId, mediaMetadata, isPlaying, playbackState == Player.STATE_BUFFERING,
-    currentPosition, duration.coerceAtLeast(0), shuffleModeEnabled, repeatMode, currentMediaItemIndex, mediaItemCount,
+    currentPosition, duration.coerceAtLeast(0), repeatMode, currentMediaItemIndex, mediaItemCount,
 )
+
+/**
+ * Puts the songs after this one in a random order. Not the player's shuffle mode, which hides its order:
+ * this way Up next, "Play next" and the phones listening along all agree on what follows.
+ */
+private fun MediaController.shuffleUpNext() {
+    val from = currentMediaItemIndex + 1
+    // a controller's copy of the queue comes without the links: the media id is the link
+    if (from < mediaItemCount) replaceMediaItems(from, mediaItemCount, (from until mediaItemCount).map { i -> getMediaItemAt(i).let { it.buildUpon().setUri(it.mediaId).build() } }.shuffled())
+}
 
 /** What a screen can ask the app to do. */
 class Actions(val play: (List<Song>, Int) -> Unit, val open: (Target) -> Unit, val signIn: () -> Unit, val queue: (Song, Boolean) -> Unit = { _, _ -> }, val say: (String) -> Unit = {})
@@ -228,7 +238,7 @@ fun App(controller: MediaController?) {
                     else when (tab) {
                         0 -> HomeScreen(actions, account, signedIn) { tab = 3 }
                         1 -> ExploreScreen(actions, signedIn)
-                        2 -> SearchScreen(search, actions)
+                        2 -> SearchScreen(search, actions, scope)
                         else -> LibraryScreen(actions, signedIn, account) { Account.signOut(); Pages.cache.clear(); signedIn = false }
                     }
                     // messages float above the player instead of pushing the screen up
@@ -276,9 +286,10 @@ fun App(controller: MediaController?) {
 }
 
 /** A play failure in plain words; YouTube's own message is technical. */
-private fun friendly(raw: String) = when {
+internal fun friendly(raw: String) = when {
+    // first: YouTube words it "Sign in to confirm your age"
+    "your age" in raw || "age-restricted" in raw.lowercase() -> "This song is age-restricted on YouTube."
     "not a bot" in raw || "Sign in to confirm" in raw -> "YouTube wants to check this isn't a bot. Try again in a few minutes."
-    "your age" in raw || "age" in raw && "confirm" in raw -> "This song is age-restricted on YouTube."
     "403" in raw -> "YouTube refused the stream. Skip, or try it again."
     "nable to resolve host" in raw || "network" in raw.lowercase() || "timeout" in raw.lowercase() -> "No connection. Downloaded songs still play."
     "unavailable" in raw.lowercase() || "not available" in raw.lowercase() -> "This song isn't available."
@@ -406,6 +417,7 @@ private enum class PlayerPanel { ART, LYRICS, QUEUE }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FullPlayer(n: Now, c: MediaController, onClose: () -> Unit) {
+    val context = LocalContext.current
     var dragging by remember { mutableStateOf<Float?>(null) }
     var panel by remember { mutableStateOf(PlayerPanel.ART) }
     var sleepMenu by remember { mutableStateOf(false) }
@@ -446,10 +458,10 @@ fun FullPlayer(n: Now, c: MediaController, onClose: () -> Unit) {
                 DropdownMenu(sleepMenu, { sleepMenu = false }, containerColor = Panel) {
                     Sleep.at?.let { at -> Text("Stops in ${((at - System.currentTimeMillis()) / 60_000 + 1)} min", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Dim, style = MaterialTheme.typography.bodySmall) }
                     listOf(15, 30, 45, 60).forEach { m ->
-                        DropdownMenuItem({ Text("$m minutes", color = Paper) }, { Sleep.afterSong = null; Sleep.at = System.currentTimeMillis() + m * 60_000L; sleepMenu = false })
+                        DropdownMenuItem({ Text("$m minutes", color = Paper) }, { Sleep.afterSong = false; Sleep.at = System.currentTimeMillis() + m * 60_000L; sleepMenu = false })
                     }
-                    DropdownMenuItem({ Text("End of this song", color = Paper) }, { Sleep.at = null; Sleep.afterSong = n.id; sleepMenu = false })
-                    if (Sleep.on) DropdownMenuItem({ Text("Turn off", color = Paper) }, { Sleep.at = null; Sleep.afterSong = null; sleepMenu = false })
+                    DropdownMenuItem({ Text("End of this song", color = Paper) }, { Sleep.at = null; Sleep.afterSong = true; sleepMenu = false })
+                    if (Sleep.on) DropdownMenuItem({ Text("Turn off", color = Paper) }, { Sleep.at = null; Sleep.afterSong = false; sleepMenu = false })
                 }
             }
         }
@@ -474,7 +486,7 @@ fun FullPlayer(n: Now, c: MediaController, onClose: () -> Unit) {
             }
             n.id?.let { url ->
                 val liked = Likes.isLiked(url)
-                IconButton({ Likes.toggle(url) }) { Ico(if (liked) Ic.Heart else Ic.HeartLine, if (liked) "Unlike" else "Like", Modifier.size(26.dp), tint = Paper) }
+                IconButton({ Likes.toggle(url) { e -> context.mainExecutor.execute { android.widget.Toast.makeText(context, e, android.widget.Toast.LENGTH_SHORT).show() } } }) { Ico(if (liked) Ic.Heart else Ic.HeartLine, if (liked) "Unlike" else "Like", Modifier.size(26.dp), tint = Paper) }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -498,7 +510,10 @@ fun FullPlayer(n: Now, c: MediaController, onClose: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            ToggleIcon(Ic.Shuffle, "Shuffle", n.shuffle) { c.shuffleModeEnabled = !n.shuffle }
+            ToggleIcon(Ic.Shuffle, "Shuffle up next", false) {
+                c.shuffleUpNext()
+                android.widget.Toast.makeText(context, "Shuffled up next", android.widget.Toast.LENGTH_SHORT).show()
+            }
             IconButton({ c.seekToPrevious() }, Modifier.size(56.dp)) { Ico(Ic.Prev, "Previous", Modifier.size(30.dp), tint = Paper) }
             // the one big control: a near-square key, like a deck's play button
             val press = remember { MutableInteractionSource() }
@@ -620,6 +635,7 @@ fun QueueView(n: Now, c: MediaController) {
     if (after == 0) Text("Nothing queued after this song. Use a song's \u22EE menu to add one.", Modifier.padding(vertical = 8.dp), color = Dim, style = MaterialTheme.typography.bodySmall)
     LazyColumn(Modifier.fillMaxSize(), state = list) {
         items(n.count) { i ->
+            if (i >= c.mediaItemCount) return@items // n is up to 300 ms old: the queue may be shorter by now
             val item = c.getMediaItemAt(i)
             val playing = i == n.index
             Row(Modifier.fillMaxWidth().zIndex(if (moving == i) 1f else 0f).graphicsLayer { if (moving == i) translationY = offset }
@@ -693,7 +709,7 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
 
 /** What this version brings, shown once after an update. Rewrite for every release. */
 private val NEWS = listOf(
-    "Listen together" to "Tap the two-people button, share the invite link, and hear the same song at the same moment as your friends. You choose who gets in.",
+    "Bug fixes" to "Fix some bugs.",
 )
 
 /** This version's name if the app was updated (not freshly installed) since it last opened, else null. Remembers that it asked. */
