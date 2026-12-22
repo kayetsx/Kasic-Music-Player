@@ -36,6 +36,7 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <service android:name=".KaraokeService" android:exported="false" android:process=":karaoke" />
         <service android:name=".SessionService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

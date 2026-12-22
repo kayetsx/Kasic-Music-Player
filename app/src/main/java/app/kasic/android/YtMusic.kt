@@ -70,6 +70,8 @@ object YtMusic {
         }
     }
 
+    fun source(pageUrl: String) = sourceOf[pageUrl] ?: 0
+
     /** After a 403: forget the URL and use the next source. False when none is left. */
     fun nextSource(pageUrl: String): Boolean {
         streams.remove(pageUrl)
@@ -96,6 +98,8 @@ object YtMusic {
     val plainGet: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Until when visionOS is skipped after YouTube's bot check, so songs don't wait on a refusal. */
     @Volatile private var botCheckUntil = 0L
+    /** YouTube turns every song away now, not just one. */
+    val botChecked get() = System.currentTimeMillis() < botCheckUntil
 
     // YouTube bot-checks brand-new visitor IDs on this network, while one already in use still plays, so
     // the ID is kept across restarts, and a new one replaces it only once a new one has played
@@ -109,7 +113,7 @@ object YtMusic {
     }
 
     private fun visionStream(pageUrl: String): String {
-        if (System.currentTimeMillis() < botCheckUntil) error("visionOS bot-checked lately")
+        if (botChecked) error("visionOS bot-checked lately")
         val kept = visitorPrefs.getString("id", null)
         return runCatching { visionPlayer(pageUrl, kept ?: error("no visitor ID yet")) }.recoverCatching {
             if (it.message?.contains("your age") == true) throw it

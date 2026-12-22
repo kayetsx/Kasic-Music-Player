@@ -24,6 +24,7 @@ This is the Android app. What the Windows app does, and how to build it, is in [
 - **Explore** new releases, charts, moods and genres
 - **Synced lyrics** that follow the song line by line (Unison, LRCLIB, YouTube Music)
 - **Romanize and Translate**: a line in Latin letters, made on the phone, and one in your phone's language under each lyric line
+- **Karaoke and Chords**: takes the singer out of any song, and shows the guitar chords above the words with how to hold them. Both are made on the phone; Karaoke downloads its model once (53 MB)
 - **Downloads** for offline listening, with live progress, started again if Android closes the app
 - **Listen together**: share an invite link and play the same song at the same moment on several phones. The host chooses who gets in (or lets anyone with the link in), and guests can add songs to the host's queue
 - **Up next** queue: drag to reorder, remove songs, radio keeps it going

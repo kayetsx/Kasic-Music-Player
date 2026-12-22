@@ -1,6 +1,6 @@
 [package]
 name = "kasic-desktop"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Kasic for the desktop: YouTube Music, in black and white"
@@ -10,6 +10,9 @@ eframe = { version = "0.38.1", default-features = false, features = ["accesskit"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 regex = "1"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp4"] }
+# karaoke: runs the model that finds the singer (onnxruntime.dll is downloaded on first use)
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-18", "directml", "load-dynamic", "std"] }
+realfft = "3.5"
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # Windows' own TLS: no C compiler needed to build
 ureq = { version = "3.6.0", default-features = false, features = ["gzip", "json", "native-tls"] }
@@ -20,7 +23,7 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 # media keys and Windows' media controls
 souvlaki = "0.8.3"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinHttp", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinHttp", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 lto = true
@@ -28,3 +31,7 @@ strip = true
 
 [build-dependencies]
 winresource = "0.1.34"
+
+# karaoke would crawl in a test build
+[profile.dev.package.rustfft]
+opt-level = 3

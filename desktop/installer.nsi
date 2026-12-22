@@ -67,6 +67,11 @@ Section
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Kasic.lnk" "$INSTDIR\Kasic.exe"
 
+  ; invites: the "Open in Kasic" button on kasic.kaye.my.id/join
+  WriteRegStr HKCU "Software\Classes\kasic" "" "URL:Kasic invite"
+  WriteRegStr HKCU "Software\Classes\kasic" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\kasic\shell\open\command" "" '"$INSTDIR\Kasic.exe" "%1"'
+
   WriteRegStr HKCU "${KEY}" "DisplayName" "Kasic"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\Kasic.exe"
@@ -94,10 +99,12 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Kasic.lnk"
   Delete "$DESKTOP\Kasic.lnk"
   DeleteRegKey HKCU "${KEY}"
+  DeleteRegKey HKCU "Software\Classes\kasic"
   ; the sign-in never stays behind; downloads and settings only go when asked
   Delete "$LOCALAPPDATA\Kasic\account"
   RMDir /r "$LOCALAPPDATA\Kasic\webview"
   RMDir /r "$LOCALAPPDATA\Kasic\lyrics"
+  RMDir /r "$LOCALAPPDATA\Kasic\karaoke"
   ${If} ${FileExists} "$LOCALAPPDATA\Kasic\settings.json"
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete your downloaded songs and settings?" /SD IDNO IDNO Keep
     Delete "$LOCALAPPDATA\Kasic\downloads\*.audio"

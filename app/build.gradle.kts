@@ -13,8 +13,10 @@ android {
         applicationId = "app.kasic.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
+        // karaoke's model runner is native code: only what phones need
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {
         // NewPipeExtractor uses java.nio APIs older Android lacks
@@ -23,13 +25,17 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    packaging { jniLibs.useLegacyPackaging = true } // packed: the download stays small
     // release key: kasic-release.jks + keystore.properties at the repo root, both kept out of git (back them up: updates need the same key)
     val keys = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
     if (keys != null) signingConfigs.create("release") {
         storeFile = file(keys.getProperty("storeFile")); storePassword = keys.getProperty("storePassword")
         keyAlias = keys.getProperty("keyAlias"); keyPassword = keys.getProperty("keyPassword")
     }
-    buildTypes { release { signingConfig = signingConfigs.findByName("release") } }
+    buildTypes {
+        release { signingConfig = signingConfigs.findByName("release") }
+        debug { ndk { abiFilters += "x86_64" } } // the emulator
+    }
 }
 
 // The romanizer page and its dictionary, shared with the desktop app. Renamed, because the build unpacks .gz files and the page wants them packed.
@@ -47,6 +53,7 @@ dependencies {
     implementation("androidx.javascriptengine:javascriptengine:1.1.1")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.26.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.material3:material3")

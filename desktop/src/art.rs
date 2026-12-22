@@ -57,7 +57,7 @@ impl Art {
         let radius = if round { rect.width() / 2.0 } else if rect.width() > 230.0 { 6.0 } else { 4.0 };
         ui.painter().rect_filled(rect, radius, crate::ui::blank());
         let Some(url) = url else { return };
-        let px = if rect.width() < 80.0 { 120 } else if rect.width() < 260.0 { 360 } else { 800 };
+        let px = if rect.width() < 80.0 { 120 } else if rect.width() < 260.0 { 360 } else { 544 }; // the sizes YouTube Music asks for: Google never answers for some others
         let tex = self.texture(yt::sized(url, px));
         let near = crate::ui::glide(ui.ctx(), egui::Id::unique((url, px)), tex.is_some(), 0.25);
         let Some(tex) = tex else { return };

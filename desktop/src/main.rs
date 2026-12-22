@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod account;
 mod art;
+mod chords;
 mod http2;
+mod invites;
+mod karaoke;
 mod lyrics;
 mod media;
 mod player;
@@ -26,13 +29,13 @@ const EXPLORE: &str = "FEmusic_explore";
 /// What background work sends back. The number says what it was for: answers to something the listener has left are dropped.
 enum Msg {
     Page(u64, Res<Page>), Audio(u64, Res<(player::Sound, Duration)>), Radio(u64, Res<Vec<Song>>), Lyrics(u64, Option<Lyrics>),
-    Extra(u64, lyrics::Extra, Res<Vec<lyrics::Line>>), Liked(u64, Option<bool>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Outputs(Vec<String>), Key(souvlaki::MediaControlEvent),
+    Extra(u64, lyrics::Extra, Res<Vec<lyrics::Line>>), Liked(u64, Option<bool>), Invited(String), Karaoke(Res<()>), Ended(String), Chords(u64, Res<Vec<(Duration, chords::Chord)>>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Outputs(Vec<String>), Key(souvlaki::MediaControlEvent),
 }
 
 /// What a click asks for.
 enum Act {
     Open(Place), Play(Vec<Song>, usize), Jump(usize), Next(Song), Queue(Song), Toggle, Skip, Back, Seek(Duration), Shuffle, Leave, Forward, Reload,
-    Like, Download(Vec<Song>), Delete(String), SignIn, SignOut,
+    Like, Download(Vec<Song>), Delete(String), SignIn, Sing, SignOut,
 }
 
 struct View { place: Place, id: u64, page: Option<Res<Page>> }
@@ -68,6 +71,9 @@ struct App {
     unsaved: Option<Instant>,
     /// the lyrics in Latin letters, and in the listener's language, line by line
     extras: [Option<Vec<lyrics::Line>>; 2],
+    /// when each chord starts, once they're known, and the song they were last asked for
+    chords: Option<Vec<(Duration, chords::Chord)>>,
+    chords_for: u64,
     /// one of their switches was just pressed: say so if there's nothing to add
     extra_pressed: bool,
     /// the song each was last asked for
@@ -82,6 +88,8 @@ struct App {
     /// a long song's links ran out: go on where it was, playing or not
     resume: Option<bool>,
     resumed: Option<Instant>,
+    /// songs in a row that YouTube wouldn't play
+    failed: u8,
     /// the song whose heart was pressed last: the account's answer about it is older than that
     hearted: u64,
     /// guest: paused here while the host played, so the next song waits too
@@ -92,6 +100,8 @@ struct App {
     host_now: Option<Now>,
     /// what's typed in Listen together
     invite: String,
+    /// the invite last looked up at the relay
+    peeked: String,
     /// Google's sign-in page, while it's open
     web: Option<signin::SignIn>,
     signing_in: bool,
@@ -110,13 +120,18 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext) -> Self {
+    fn new(cc: &eframe::CreationContext, links: mpsc::Receiver<String>) -> Self {
         ui::fonts(&cc.egui_ctx);
-        let mut app = App::empty(&cc.egui_ctx, store::Saved::load());
+        let (saved, trouble) = store::Saved::load();
+        let mut app = App::empty(&cc.egui_ctx, saved);
+        if let Some(t) = trouble { app.tell(t) }
         // left from an earlier sign-in; Windows keeps it locked until Kasic closes
         let _ = std::fs::remove_dir_all(store::dir().join("webview"));
         app.apply_sound();
         let (tx, ctx) = (app.tx.clone(), app.ctx.clone());
+        let (invited, wake) = (app.tx.clone(), app.ctx.clone());
+        thread::spawn(move || for link in links { let _ = invited.send(Msg::Invited(link)); wake.request_repaint() });
+        if let Some(link) = std::env::args_os().nth(1).and_then(|a| a.into_string().ok()) { app.invited(&link) }
         app.media = media::Media::new(cc, move |e| { let _ = tx.send(Msg::Key(e)); ctx.request_repaint() });
         app.ask_name();
         app.download_next();
@@ -124,10 +139,28 @@ impl App {
         app
     }
 
+    /// An invite link was opened: show it, for the user to say Join.
+    fn invited(&mut self, link: &str) {
+        let Some(token) = session::invite(link) else { return };
+        if self.session.role.is_some() { self.tell("Leave the session you're in first, then open the invite again"); return }
+        (self.invite, self.peeked) = (format!("https://kasic.kaye.my.id/join#{token}"), String::new());
+        (self.side, self.settings.open) = (Some(Side::Together), false);
+    }
+
     fn apply_sound(&mut self) {
         self.player.set_volume(self.saved.volume);
         self.player.tune.set(self.saved.tune);
         self.error = self.player.set_output(self.saved.output.clone()).err();
+    }
+
+    /// Karaoke was switched on or off.
+    fn sing(&mut self) {
+        self.player.tune.set(self.saved.tune);
+        if !self.saved.tune.karaoke { return }
+        if self.player.loaded() && self.player.whole().is_none() { self.tell("Karaoke works for songs up to 15 minutes") }
+        else if !karaoke::installed() { self.tell("Getting karaoke ready: a one-time download of 79 MB") }
+        let shared = self.player.tune.clone();
+        self.work(move || Msg::Karaoke(karaoke::run(&shared)));
     }
 
     /// Asking Windows can take a moment.
@@ -147,8 +180,8 @@ impl App {
             ctx: ctx.clone(), tx, rx, art: art::Art::new(ctx), player: Default::default(), views: vec![], ahead: vec![], query: String::new(),
             queue: vec![], at: 0, ids: 0, song_id: 0, queue_id: 0, length: Duration::ZERO, loading: false, error: None,
             lyrics: None, lyric_line: None, side: None, muted: None, repeat: false, settings: Default::default(), drag: None,
-            saved, unsaved: None, extras: [None, None], extras_for: [0; 2], extra_pressed: false, downloading: false, romanizer: None, wanted: Default::default(), started: None, resume: None, resumed: None, hearted: 0, hold: false, session: Session::default(), media: None, host_now: None,
-            invite: String::new(), web: None, signing_in: false, account: None, notice: None, light: None,
+            saved, unsaved: None, extras: [None, None], extras_for: [0; 2], chords: None, chords_for: 0, extra_pressed: false, downloading: false, romanizer: None, wanted: Default::default(), started: None, resume: None, resumed: None, failed: 0, hearted: 0, hold: false, session: Session::default(), media: None, host_now: None,
+            invite: String::new(), peeked: String::new(), web: None, signing_in: false, account: None, notice: None, light: None,
         }
     }
 
@@ -202,7 +235,7 @@ impl App {
         self.wanted.store(self.song_id, Relaxed);
         (self.romanizer, self.resume) = (None, None);
         (self.loading, self.error, self.length) = (true, None, Duration::ZERO);
-        (self.lyrics, self.lyric_line, self.drag, self.extras) = (None, None, None, [None, None]);
+        (self.lyrics, self.lyric_line, self.drag, self.extras, self.chords) = (None, None, None, [None, None], None);
         let (id, video) = (self.song_id, self.queue[self.at].id.clone());
         let saved = self.saved.download(&video);
         // skipping fast: wait for the song it ends on, rather than load them all
@@ -299,6 +332,7 @@ impl App {
             }
             Act::Delete(id) => { self.saved.downloads.retain(|(s, _)| s.id != id); store::delete_song(&id); self.keep(); self.list_downloads(); self.tell("Download removed") }
             Act::SignIn => self.signing_in = true,
+            Act::Sing => self.sing(),
             Act::SignOut => { account::sign_out(); self.account = None; self.fresh() }
         }
     }
@@ -311,6 +345,9 @@ impl App {
             Msg::Page(id, page) => if let Some(v) = self.views.iter_mut().find(|v| v.id == id) { v.page = Some(if self.saved.clean { page.map(Page::clean) } else { page }) },
             Msg::Audio(id, song) if id == self.song_id => {
                 self.loading = false;
+                // YouTube won't play it: a queue goes on without it. Not when nothing would play
+                let bad = song.as_ref().is_err_and(|e| !yt::passing(e)) && self.resume.is_none() && !self.session.listening();
+                self.failed = if song.is_ok() { 0 } else { self.failed.saturating_add(1) };
                 match song.and_then(|(data, length)| { self.length = length; let at = self.player.position(); self.player.load(data, at, self.resume != Some(false)) }) {
                     Ok(()) if self.resume.take().is_some() => self.catch_up(),
                     Ok(()) => {
@@ -318,11 +355,29 @@ impl App {
                         self.catch_up();
                         let (song, length) = (self.queue[self.at].clone(), self.length); self.work(move || Msg::Lyrics(id, lyrics::fetch(&song, length)))
                     }
-                    Err(e) => { self.error = Some(e); self.lyrics.get_or_insert(None); }
+                    Err(e) if bad && self.failed < 3 && self.at + 1 < self.queue.len() => {
+                        self.tell(format!("Skipped {}. {e}", self.queue[self.at].title));
+                        self.next_song();
+                    }
+                    Err(e) => { self.error = Some(e); self.failed = 0; self.lyrics.get_or_insert(None); }
                 }
             }
             Msg::Lyrics(id, found) if id == self.song_id => self.lyrics = Some(found),
+            Msg::Chords(id, found) if id == self.song_id => match found { Ok(c) => self.chords = Some(c), Err(e) => self.tell(e) },
+            Msg::Invited(link) => {
+                self.invited(&link);
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            Msg::Karaoke(Err(e)) => { self.saved.tune.karaoke = false; self.player.tune.set(self.saved.tune); self.tell(e) }
+            Msg::Karaoke(Ok(())) => {}
+            Msg::Ended(token) => self.session.set_ended(token),
             Msg::Radio(id, Ok(songs)) if id == self.queue_id && self.saved.autoplay => self.queue.extend(yt::new_songs(&self.queue, songs)),
+            // no internet just then: ask again while it's still the last song
+            Msg::Radio(id, Err(_)) if id == self.queue_id && self.saved.autoplay && self.at + 1 == self.queue.len() && self.session.role != Some(Role::Guest) => {
+                let video = self.queue[self.at].id.clone();
+                self.work(move || { thread::sleep(Duration::from_secs(10)); Msg::Radio(id, yt::radio(&video)) })
+            }
             Msg::Extra(id, what, result) if id == self.song_id => { if matches!(what, lyrics::Extra::Latin) { self.romanizer = None } match result {
                 Err(e) => self.tell(e),
                 Ok(lines) => {
@@ -340,7 +395,7 @@ impl App {
                 if self.saved.getting.front().is_none_or(|s| s.id != song.id) { store::delete_song(&song.id); return self.download_next() }
                 match result {
                     // the rest waits for the next download or the next start
-                    Err(e) if e == yt::OFFLINE => return self.tell("Downloads are waiting for the internet"),
+                    Err(e) if yt::passing(&e) => return self.tell(format!("Downloads are waiting. {e}")),
                     Ok(length) => self.saved.downloads.push((song, length)),
                     Err(e) => self.tell(format!("{} wasn't downloaded. {e}", song.title)),
                 }
@@ -386,6 +441,14 @@ impl App {
     /// Asks for romanized and translated lyrics once they're wanted and on screen.
     fn ask_extras(&mut self, frame: &eframe::Frame) {
         if self.side != Some(Side::Lyrics) { return }
+        if self.saved.chords && self.chords_for != self.song_id && !self.loading && self.player.loaded() {
+            self.chords_for = self.song_id;
+            let id = self.song_id;
+            match self.player.whole() {
+                Some(data) => self.work(move || Msg::Chords(id, chords::listen(data))),
+                None => self.tell("No chords for mixes longer than 15 minutes"),
+            }
+        }
         let Some(Some(found)) = &self.lyrics else { return };
         let (id, lines) = (self.song_id, found.lines.clone());
         for (what, on) in [(lyrics::Extra::Latin, self.saved.romanize), (lyrics::Extra::Meaning, self.saved.translate)] {
@@ -459,11 +522,18 @@ fn shuffle<T>(list: &mut [T]) {
 }
 
 fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == karaoke::FLAG) { if let Some(dir) = args.get(3) { karaoke::help(args[2] == "card", dir.into()); } return Ok(()) }
+    // one Kasic at a time: two would write their settings, likes and downloads over each other's
+    let link = args.get(1).and_then(|a| a.to_str()).filter(|l| session::invite(l).is_some());
+    if invites::hand_over(link.unwrap_or("\n")) { return Ok(()) }
+    let (say, links) = mpsc::channel();
+    invites::listen(say);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the icon is built in");
     let window = egui::ViewportBuilder::default().with_title("Kasic").with_app_id("app.kasic.desktop").with_icon(icon)
         .with_inner_size([1180.0, 760.0]).with_min_inner_size([820.0, 480.0])
         .with_decorations(false); // ui.rs draws the window's own buttons, so the page reaches the top edge
-    eframe::run_native("Kasic", eframe::NativeOptions { viewport: window, ..Default::default() }, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Kasic", eframe::NativeOptions { viewport: window, ..Default::default() }, Box::new(|cc| Ok(Box::new(App::new(cc, links)))))
 }
 
 #[cfg(test)]
@@ -501,6 +571,26 @@ mod tests {
         app.remove_downloads();
         app.receive(Msg::Saved(song("a"), Ok(Duration::from_secs(1)))); // was on its way
         assert!(app.saved.downloads.is_empty() && !app.downloading);
+    }
+
+    #[test] fn a_song_that_wont_play_is_skipped() {
+        let mut app = app();
+        app.queue = ["a", "b", "c", "d", "e"].map(song).into();
+        let fail = |app: &mut App, why: &str| { let id = app.song_id; app.receive(Msg::Audio(id, Err(why.into()))) };
+        // the internet or YouTube's bot check: every song would fail
+        for why in [yt::OFFLINE, yt::BOT_CHECK] { fail(&mut app, why); assert!(app.at == 0 && app.error.is_some()) }
+        for at in [1, 2] { fail(&mut app, "Blocked."); assert!(app.at == at && app.error.is_none()) }
+        fail(&mut app, "Blocked."); // three in a row: something else is wrong
+        assert!(app.at == 2 && app.error.is_some());
+    }
+
+    #[test] fn a_bot_check_keeps_the_waiting_downloads() {
+        let mut app = app();
+        app.saved.getting = vec![song("a"), song("b")].into();
+        app.receive(Msg::Saved(song("a"), Err(yt::BOT_CHECK.into())));
+        assert!(app.saved.getting.len() == 2 && !app.downloading);
+        app.receive(Msg::Saved(song("a"), Err("Blocked.".into())));
+        assert_eq!(app.saved.getting, [song("b")]);
     }
 
     #[test] fn a_guests_pause_outlasts_the_song() {

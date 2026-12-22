@@ -33,6 +33,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -123,6 +124,16 @@ object Session {
     private var gotItems: List<MediaItem> = emptyList()
     /** Guest: whether the host was playing, as last heard. */
     private var hostPlaying: Boolean? = null
+
+    /** Asks the relay whether an invite's session is over, before anyone presses Join. */
+    fun peek(token: String) {
+        http.newWebSocket(Request.Builder().url("$RELAY?peek=$token").build(), object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (runCatching { JSONObject(text) }.getOrNull()?.opt("open") == false) main.post { ended.add(token) }
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+        })
+    }
 
     fun link() = code?.let { "$SITE/join#$it" }
 
@@ -379,6 +390,7 @@ fun SessionSheet() {
     val clipboard = LocalClipboardManager.current
     var typed by remember(Session.invite) { mutableStateOf(Session.invite ?: "") }
     val found = Session.parseInvite(typed)
+    LaunchedEffect(found) { found?.let(Session::peek) }
     val ended = found != null && Session.isEnded(found)
     val token = found.takeUnless { ended }
     // open all the way: half a sheet hides the buttons that matter
@@ -413,7 +425,7 @@ fun SessionSheet() {
                         Field(typed, { typed = it }, "Paste the invite link", Modifier.weight(1f), ImeAction.Next)
                         if (typed.isEmpty()) Pill("Paste", primary = false) { typed = clipboard.getText()?.text ?: "" }
                     }
-                    if (typed.isNotEmpty() && token == null) Text(if (ended) "Link not found. That session has ended: ask for a new invite." else "That doesn't look like a Kasic invite link", Modifier.padding(top = 6.dp, start = 16.dp), color = Dim, style = MaterialTheme.typography.bodySmall)
+                    if (typed.isNotEmpty() && token == null) Text(if (ended) "This invite has expired: the session has ended. Ask for a new one." else "That doesn't look like a Kasic invite link", Modifier.padding(top = 6.dp, start = 16.dp), color = Dim, style = MaterialTheme.typography.bodySmall)
                     if (token != null) {
                         Label("Join as")
                         Field(name, { name = it.take(40) }, "Your name", Modifier.fillMaxWidth(), ImeAction.Go) { joinNow() }

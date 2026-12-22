@@ -5,6 +5,10 @@ import android.content.Intent
 import android.content.ComponentName
 import android.os.Build
 import android.os.Bundle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -78,6 +82,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -566,9 +571,26 @@ fun LyricsView(n: Now, c: MediaController) {
     }
     val l = lyrics
     val uri = LocalUriHandler.current
+    val sound = LocalContext.current
+    var chords by remember(n.id) { mutableStateOf<List<Chords.At>?>(null) }
+    var listening by remember(n.id) { mutableStateOf(false) }
+    LaunchedEffect(n.id, ExtraLines.chords) {
+        val url = n.id
+        if (!ExtraLines.chords || chords != null || url == null) return@LaunchedEffect
+        listening = true
+        val heard = withContext(Dispatchers.IO) { runCatching { Pcm.of(url) { isActive }?.let(Chords::listen) } }
+        listening = false
+        chords = heard.getOrElse {
+            android.widget.Toast.makeText(sound, "No chords for this song: ${it.message}", android.widget.Toast.LENGTH_SHORT).show(); return@LaunchedEffect
+        }
+    }
+    val shown = chords?.takeIf { ExtraLines.chords }
     when {
-        loading -> CircularProgressIndicator(Modifier.size(28.dp), color = Dim, strokeWidth = 2.dp)
-        l == null -> Text("No lyrics found for this song.", color = Dim)
+        l == null -> Column(Modifier.fillMaxSize()) {
+            Row(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { SoundSwitches(listening) }
+            shown?.let { ChordStrip(it, n.pos) }
+            Box(Modifier.fillMaxSize(), Alignment.Center) { if (loading) CircularProgressIndicator(Modifier.size(28.dp), color = Dim, strokeWidth = 2.dp) else Text("No lyrics found for this song.", color = Dim) }
+        }
         else -> {
             val current = if (l.synced) l.lines.indexOfLast { it.ms <= n.pos + 300 } else -1
             val list = rememberLazyListState()
@@ -581,13 +603,15 @@ fun LyricsView(n: Now, c: MediaController) {
             val (latin, latinBusy) = extra(l, ExtraLines.romanize, "These lyrics are in Latin letters already") { Extras.latin(it) }
             val (meaning, meaningBusy) = extra(l, ExtraLines.translate, "These lyrics are in your language already") { withContext(Dispatchers.IO) { Extras.meaning(it) } }
             Column(Modifier.fillMaxSize()) {
-            Row(Modifier.padding(top = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LineSwitch("Romanize", ExtraLines.romanize, latinBusy) { ExtraLines.romanize = it }
                 LineSwitch("Translate", ExtraLines.translate, meaningBusy) {
                     ExtraLines.translate = it
                     if (it) android.widget.Toast.makeText(context, "The lyrics are sent to Unison and Google Translate", android.widget.Toast.LENGTH_SHORT).show()
                 }
+                SoundSwitches(listening)
             }
+            shown?.let { ChordStrip(it, n.pos) }
             LaunchedEffect(current) {
                 if (current < 0 || System.currentTimeMillis() - lastDrag < 3000) return@LaunchedEffect
                 list.animateScrollToItem(current, -list.layoutInfo.viewportSize.height / 4)
@@ -615,7 +639,24 @@ fun LyricsView(n: Now, c: MediaController) {
                         Modifier.fillMaxWidth().clickable(enabled = l.synced) { c.seekTo(line.ms) }.padding(vertical = 8.dp)
                             .graphicsLayer { scaleX = scale; scaleY = scale; alpha = breathe; transformOrigin = TransformOrigin(0f, 0.5f) },
                     ) {
-                        Text(line.text.ifBlank { "\u2022 \u2022 \u2022" }, style = Display.copy(fontSize = 26.sp, lineHeight = 32.sp), color = color)
+                        // the chords stand above the word they come with
+                        val over = if (shown == null || !l.synced) emptyList() else { val end = l.lines.getOrNull(i + 1)?.ms ?: n.dur; Chords.between(shown, line.ms, end).map { Chords.letter(line.text, line.ms, end, it.ms) to Chords.name(it.chord!!) } }
+                        var placed by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+                        val measure = androidx.compose.ui.text.rememberTextMeasurer()
+                        val small = Display.copy(fontSize = 14.sp, lineHeight = 16.sp, letterSpacing = 0.sp, color = color)
+                        val room = if (shown != null && l.synced) 52.sp else 32.sp
+                        Text(line.text.ifBlank { "\u2022 \u2022 \u2022" }, Modifier.drawBehind {
+                            val p = placed ?: return@drawBehind
+                            var free = -1f to -1f // never over the one before: the row's top, and where there's room again
+                            over.forEach { (letter, name) ->
+                                val at = letter.coerceAtMost(p.layoutInput.text.length)
+                                val top = p.getLineTop(p.getLineForOffset(at)); val word = measure.measure(name, small)
+                                val x = p.getHorizontalPosition(at, true).let { if (free.first == top) maxOf(it, free.second) else it }
+                                free = top to x + word.size.width + 6.dp.toPx()
+                                drawText(word, topLeft = Offset(x, top))
+                            }
+                        }, onTextLayout = { placed = it }, color = color,
+                            style = Display.copy(fontSize = 26.sp, lineHeight = room, lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(androidx.compose.ui.text.style.LineHeightStyle.Alignment.Bottom, androidx.compose.ui.text.style.LineHeightStyle.Trim.None)))
                         listOf(latin, meaning).forEach { lines ->
                             lines?.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { Text(it, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodyLarge, color = color) }
                         }
@@ -652,6 +693,18 @@ private fun extra(l: SongLyrics, on: Boolean, nothing: String, make: suspend (Li
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { tell(e.message ?: "That didn't work") } finally { busy = false }
     }
     return lines.takeIf { on } to busy
+}
+
+/** Karaoke and chords: for every song, also without lyrics. */
+@Composable
+private fun SoundSwitches(listening: Boolean) {
+    val context = LocalContext.current
+    val tell = { text: String -> android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show() }
+    LineSwitch(Karaoke.progress?.let { "Karaoke $it%" } ?: "Karaoke", Karaoke.on, false) {
+        if (it) tell(if (Karaoke.installed) "Taking the singer out. The parts that are ready play without a voice" else "Karaoke downloads 53 MB once, then works on your phone")
+        Karaoke.switch(it, tell)
+    }
+    LineSwitch("Chords", ExtraLines.chords, ExtraLines.chords && listening) { ExtraLines.chords = it }
 }
 
 @Composable
@@ -749,9 +802,9 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
 
 /** What this version brings, shown once after an update. Rewrite for every release. */
 private val NEWS = listOf(
-    "Romanize" to "Lyrics in Latin letters under each line. Made on your phone, also without internet.",
-    "Translate" to "Lyrics in your phone's language under each line.",
-    "Bug fixes" to "Listen together, lyrics and more.",
+    "Karaoke" to "Takes the singer out of any song, on your phone. Under Lyrics. It downloads 53 MB once, and a song takes a while the first time.",
+    "Chords" to "The chords above the words, and how to hold them on a guitar.",
+    "Listen together" to "Invites open Kasic on a PC too, and a link says so when its session has ended.",
 )
 
 /** This version's name if the app was updated (not freshly installed) since it last opened, else null. Remembers that it asked. */

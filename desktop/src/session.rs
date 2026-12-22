@@ -75,6 +75,7 @@ impl Session {
     pub fn link(&self) -> Option<String> { self.code.as_ref().map(|c| format!("{SITE}/join#{c}")) }
     /// Guest, and let in: songs picked here go to the host.
     pub fn listening(&self) -> bool { self.role == Some(Role::Guest) && self.code.is_some() }
+    pub fn set_ended(&mut self, token: String) { self.ended.push(token) }
     pub fn is_ended(&self, token: &str) -> bool { self.ended.iter().any(|t| t == token) }
 
     pub fn host(&mut self, approve: bool, wake: impl Fn() + Send + 'static) {
@@ -85,7 +86,7 @@ impl Session {
 
     pub fn join(&mut self, token: &str, name: &str, wake: impl Fn() + Send + 'static) {
         self.leave();
-        (self.join_token, self.join_url) = (token.into(), format!("{RELAY}?code={token}&name={}", percent(name)));
+        (self.join_token, self.join_url) = (token.into(), format!("{RELAY}?code={token}&name={}", crate::http2::encode(name)));
         self.enter(Role::Guest, self.join_url.clone(), wake);
     }
 
@@ -224,7 +225,12 @@ fn song(o: &Value) -> Option<Song> {
 /// The invite token in a pasted link (https://…/join#TOKEN or kasic://join/TOKEN), or on its own.
 pub fn invite(text: &str) -> Option<String> { Some(TOKEN.captures(text.trim())?[1].into()) }
 
-fn percent(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
+
+/// Asks the relay whether an invite's session is over. False too when there's no answer.
+pub fn over(token: &str) -> bool {
+    let Ok((mut ws, _)) = tungstenite::connect(format!("{RELAY}?peek={token}")) else { return false };
+    ws.read().ok().and_then(|m| serde_json::from_str::<Value>(m.to_text().ok()?).ok()).is_some_and(|v| v["open"] == false)
+}
 
 /// One connection on its own thread. The clock is measured here, where nothing makes the answers wait.
 fn connect(url: String, wake: impl Fn() + Send + 'static) -> Line {
@@ -285,7 +291,7 @@ mod tests {
     #[test] fn invites() {
         for ok in [format!("{SITE}/join#{T}"), format!("kasic://join/{T}"), format!(" {T}\n")] { assert_eq!(invite(&ok).as_deref(), Some(T), "{ok}") }
         for bad in ["", "https://kasic.kaye.my.id/join", "hello there"] { assert_eq!(invite(bad), None) }
-        assert_eq!(percent("Bu Édi&x"), "Bu%20%C3%89di%26x");
+        assert_eq!(crate::http2::encode("Bu Édi&x"), "Bu%20%C3%89di%26x");
     }
     #[test] fn only_youtube_from_others() {
         let s = |url: &str, thumb: &str| song(&json!({"url": url, "title": "t", "artist": "a", "thumb": thumb}));
@@ -333,6 +339,7 @@ mod tests {
         let song = Song { id: "dQw4w9WgXcQ".into(), title: "Söng".into(), artist: "A".into(), thumb: None };
         host.tell(std::slice::from_ref(&song), 0, true, Duration::from_secs(30));
         let token = invite(&host.link().unwrap()).unwrap();
+        assert!(!over(&token));
         guest.join(&token, "Tést & Co", || {});
         until(&mut guest, "knock", |s, _| s.waiting_room);
         until(&mut host, "hear the knock", |_, a| a.iter().any(|a| matches!(a, Ask::Knock)));
@@ -343,6 +350,7 @@ mod tests {
         until(&mut host, "add", |_, a| a.iter().any(|a| matches!(a, Ask::Add { next: true, from, .. } if from == "Tést & Co")));
         host.leave();
         until(&mut guest, "end", |s, _| s.role.is_none() && s.is_ended(&token));
+        assert!(over(&token));
         guest.join(&token, "again", || {});
         until(&mut guest, "refused", |s, _| s.role.is_none());
         assert!(guest.status.as_deref().unwrap().contains("ended"));

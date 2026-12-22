@@ -34,6 +34,8 @@ object ExtraLines {
     private val prefs = Solver.app.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private var latin by mutableStateOf(prefs.getBoolean("romanize", false))
     private var meaning by mutableStateOf(prefs.getBoolean("translate", false))
+    private var guitar by mutableStateOf(prefs.getBoolean("chords", false))
+    var chords get() = guitar; set(on) { guitar = on; prefs.edit().putBoolean("chords", on).apply() }
     var romanize get() = latin; set(on) { latin = on; prefs.edit().putBoolean("romanize", on).apply() }
     var translate get() = meaning; set(on) { meaning = on; prefs.edit().putBoolean("translate", on).apply() }
 }

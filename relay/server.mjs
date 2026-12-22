@@ -63,6 +63,8 @@ export function start(port = PORT, host = HOST, grace = GRACE_MS, silent = SILEN
     // a broken socket must not take the whole relay down
     ws.on("error", () => ws.terminate());
     const q = new URLSearchParams((req.url ?? "").split("?")[1] ?? "");
+    // is this invite still good? Asked by the invite page and the apps before anyone knocks
+    if (q.has("peek")) { send(ws, { t: "peek", open: rooms.has(q.get("peek")) }); return ws.close(); }
     const isHost = q.get("role") === "host";
     let room, token, id;
     if (isHost && q.has("resume")) {

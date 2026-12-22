@@ -14,6 +14,11 @@ assert.match(code, /^[A-Za-z0-9_-]{22}$/, "invite token is long and random");
 host.send({ t: "state", items: [{ url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", title: 7, extra: { deep: [[]] } }], index: 0, pos: 1000, playing: true, at: 1 });
 host.send({ t: "state", index: 0, pos: 2000, playing: true, at: 2 }); // no items: queue unchanged
 
+// asking whether an invite still works disturbs nobody
+assert.equal((await until(await open("peek=" + code), "peek")).open, true);
+assert.equal((await until(await open("peek=" + "A".repeat(22)), "peek")).open, false);
+await quiet(host, "roster");
+
 // a guest waits, sees nothing, until the host lets them in
 const ana = await open(`code=${code}&name=Ana`);
 await until(ana, "waiting");

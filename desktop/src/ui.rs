@@ -1,6 +1,6 @@
 //! What the window shows. Drawing only reads; clicks come back as an [Act].
 pub mod settings;
-use crate::{Act, App, EXPLORE, HOME, Side, View, account, session, shuffle, yt::{Chip, Item, Kind, Page, Place, Shelf, Song}};
+use crate::{Act, App, EXPLORE, HOME, Side, View, account, chords::{Chord, name, shape}, lyrics::Line, session, shuffle, yt::{Chip, Item, Kind, Page, Place, Shelf, Song}};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Galley, Key, Layout, Margin, Painter, Panel, Pos2, Popup, Rect, Response,
     RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, WidgetInfo, Role, pos2, epaint::text::VariationCoords, text::{CCursor, LayoutJob}, vec2};
 use std::{sync::{Arc, LazyLock, atomic::{AtomicU8, Ordering::Relaxed}}, time::Duration};
@@ -146,6 +146,66 @@ fn sing(ui: &Ui, at: Pos2, galley: &Arc<Galley>, text: &str, (from, to, part): (
     }
 }
 
+/// How to hold the chord now, and the ones coming.
+fn chord_strip(ui: &Ui, top: Pos2, chords: Option<&[(Duration, Chord)]>, at: Duration) {
+    let Some(chords) = chords else { ui.painter().text(top + vec2(0.0, 50.0), Align2::CENTER_CENTER, "Listening for chords…", body(14.0), Color32::from_white_alpha(150)); return };
+    let now = chords.partition_point(|c| c.0 <= at).saturating_sub(1);
+    for (i, (_, c)) in chords[now.min(chords.len())..].iter().filter(|c| c.1.is_some() || c.0 <= at).take(4).enumerate() {
+        let left = top + vec2(-150.0 + 78.0 * i as f32, 0.0);
+        let light = if i == 0 { 255 } else { 135 };
+        match c { Some(c) => guitar(ui.painter(), left, *c, light), None => { ui.painter().text(left + vec2(33.0, 9.0), Align2::CENTER_CENTER, "–", bold(18.0), Color32::from_white_alpha(light)); } }
+    }
+}
+
+/// A chord as guitar books draw it: six strings, four frets, and which finger goes where.
+fn guitar(p: &Painter, at: Pos2, chord: u8, light: u8) {
+    let (frets, fingers) = shape(chord);
+    let (ink, thin) = (Color32::from_white_alpha(light), Color32::from_white_alpha(light / 2));
+    let (string, fret) = (10.0, 16.0);
+    let neck = Rect::from_min_size(at + vec2(8.0, 32.0), vec2(string * 5.0, fret * 4.0));
+    p.text(pos2(neck.center().x, at.y + 9.0), Align2::CENTER_CENTER, name(chord), bold(18.0), ink);
+    // open chords start at the nut, the others where the hand is
+    let first = if frets.iter().any(|f| *f > 4) { frets.iter().filter(|f| **f > 0).min().copied().unwrap_or(1) } else { 1 };
+    for i in 0..6 { p.vline(neck.left() + string * i as f32, neck.y_range(), Stroke::new(1.0, thin)); }
+    for i in 0..5 { p.hline(neck.x_range(), neck.top() + fret * i as f32, Stroke::new(if i == 0 && first == 1 { 3.0 } else { 1.0 }, if i == 0 && first == 1 { ink } else { thin })); }
+    if first > 1 { p.text(neck.left_top() + vec2(-6.0, fret / 2.0), Align2::RIGHT_CENTER, first, FontId::monospace(10.0), ink); }
+    let spot = |i: usize, f: i8| neck.left_top() + vec2(string * i as f32, fret * ((f - first) as f32 + 0.5));
+    // one finger over several strings
+    let bar: Vec<usize> = (0..6).filter(|i| fingers[*i] == 1).collect();
+    if bar.len() > 1 { p.line_segment([spot(bar[0], frets[bar[0]]), spot(bar[bar.len() - 1], frets[bar[0]])], Stroke::new(9.0, ink)); }
+    for i in 0..6 {
+        let over = pos2(neck.left() + string * i as f32, neck.top() - 7.0);
+        match frets[i] {
+            0 => { p.circle_stroke(over, 2.6, Stroke::new(1.0, ink)); }
+            -1 => for d in [vec2(2.5, 2.5), vec2(2.5, -2.5)] { p.line_segment([over - d, over + d], Stroke::new(1.0, ink)); },
+            f => {
+                p.circle_filled(spot(i, f), 5.0, ink);
+                p.text(spot(i, f), Align2::CENTER_CENTER, fingers[i], bold(8.0), Color32::BLACK.gamma_multiply(light as f32 / 255.0));
+            }
+        }
+    }
+}
+
+/// Each chord above the word it comes with: the one already playing when the line starts, then every change until `end`.
+#[expect(clippy::too_many_arguments)]
+fn chords_over(painter: &Painter, at: Pos2, galley: &Arc<Galley>, text: &str, line: &Line, end: Duration, chords: &[(Duration, Chord)], size: f32, light: f32) {
+    let start = line.at.unwrap_or_default();
+    let first = chords.partition_point(|c| c.0 <= start).saturating_sub(1);
+    let mut free = (f32::MIN, f32::MIN);
+    for (when, c) in chords[first.min(chords.len())..].iter().take_while(|c| c.0 < end) {
+        let Some(c) = c else { continue };
+        let when = (*when).max(start);
+        let letter = line.place(when, end).min(text.len());
+        let index = text.char_indices().take_while(|(i, _)| *i < letter).count();
+        let spot = galley.pos_from_cursor(CCursor { index: index.into(), prefer_next_row: true });
+        let name = painter.layout_no_wrap(name(*c), bold(size * 0.5), Color32::PLACEHOLDER);
+        // never over the one before
+        let x = if spot.top() == free.0 { spot.left().max(free.1) } else { spot.left() };
+        free = (spot.top(), x + name.size().x + size * 0.3);
+        painter.galley(at + vec2(x, spot.top()), name, Color32::from_white_alpha(light as u8));
+    }
+}
+
 /// Makes a painted area behave like a button, for the mouse, the keyboard and screen readers.
 fn press(ui: &Ui, r: Response, name: &str) -> Response {
     r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
@@ -219,6 +279,20 @@ fn pill(ui: &mut Ui, text: &str, on: bool) -> bool {
     ui.add(egui::Button::new(RichText::new(text).font(bold(14.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
+/// A line of a menu; `on` marks the one in use.
+fn menu_item(ui: &mut Ui, name: &str, on: bool) -> bool {
+    let text = one_line(ui, name, if on { bold(14.0) } else { body(14.0) }, paper(), 300.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    // egui measures a new menu first, then makes every line as wide as the widest
+    let width = if ui.is_sizing_pass() { 170.0_f32.max(text.size().x + 24.0) } else { ui.available_width() };
+    let (rect, r) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let r = press(ui, r, name);
+    let near = hot(ui, &r, on || r.hovered());
+    if near > 0.0 { ui.painter().rect_filled(rect, 8.0, if r.hovered() { rule() } else { hover() }.gamma_multiply(near)); }
+    ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - text.size().y / 2.0), text, paper());
+    r.clicked()
+}
+
 fn time(d: f32) -> String {
     let s = d as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
@@ -274,7 +348,7 @@ impl App {
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 if account::signed_in() {
                     let r = nav(ui, self.account.as_deref().unwrap_or("Your account"), sign::PERSON, false);
-                    Popup::menu(&r).show(|ui| if ui.button("Sign out").clicked() { act = Some(Act::SignOut) });
+                    Popup::menu(&r).show(|ui| if menu_item(ui, "Sign out", false) { act = Some(Act::SignOut) });
                 } else if nav(ui, "Sign in", sign::PERSON, false).clicked() { act = Some(Act::SignIn) }
                 if nav(ui, "Settings", sign::GEAR, false).clicked() { self.open_settings() }
             });
@@ -505,10 +579,10 @@ impl App {
             let more = press(ui, ui.interact(spot, r.id.with("more"), Sense::click()), &format!("More for {}", row.title));
             draw(ui, spot.center(), sign::MORE, 20.0, if more.hovered() { paper() } else { dim() });
             let mut menu = |ui: &mut Ui| {
-                if ui.button("Play next").clicked() { *act = Some(Act::Next(song.clone())) }
-                if ui.button("Add to queue").clicked() { *act = Some(Act::Queue(song.clone())) }
-                if self.saved.download(&song.id).is_some() { if ui.button("Remove download").clicked() { *act = Some(Act::Delete(song.id.clone())) } }
-                else if ui.button("Download").clicked() { *act = Some(Act::Download(vec![song.clone()])) }
+                if menu_item(ui, "Play next", false) { *act = Some(Act::Next(song.clone())) }
+                if menu_item(ui, "Add to queue", false) { *act = Some(Act::Queue(song.clone())) }
+                if self.saved.download(&song.id).is_some() { if menu_item(ui, "Remove download", false) { *act = Some(Act::Delete(song.id.clone())) } }
+                else if menu_item(ui, "Download", false) { *act = Some(Act::Download(vec![song.clone()])) }
             };
             Popup::menu(&more).show(&mut menu);
             r.context_menu(&mut menu);
@@ -552,8 +626,13 @@ impl App {
                     heading(ui, "Got an invite?");
                     field(ui, &mut self.invite, "Paste the invite link");
                     let token = session::invite(&self.invite);
+                    if let Some(t) = token.clone().filter(|t| *t != self.peeked) {
+                        self.peeked = t.clone();
+                        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                        std::thread::spawn(move || if session::over(&t) { let _ = tx.send(crate::Msg::Ended(t)); ctx.request_repaint() });
+                    }
                     let ended = token.as_ref().is_some_and(|t| self.session.is_ended(t));
-                    if ended { small(ui, "Link not found. That session has ended: ask for a new invite.") }
+                    if ended { small(ui, "This invite has expired: the session has ended. Ask for a new one.") }
                     else if token.is_none() && !self.invite.trim().is_empty() { small(ui, "That doesn't look like a Kasic invite.") }
                     let Some(token) = token.filter(|_| !ended) else { return };
                     heading(ui, "Join as");
@@ -651,27 +730,38 @@ impl App {
         let all = ui.max_rect();
         let steady = ui.opacity();
         ui.multiply_opacity(appear(ui, "song", self.song_id, 0.5));
-        let side = (all.width() * 0.33).min(all.height() - 150.0).max(120.0);
-        let cover = Rect::from_center_size(pos2(all.left() + all.width() * 0.222, all.center().y - 32.0), vec2(side, side));
+        // room for a second line of switches in a narrow window, and for the chords
+        let (over, under) = (if all.width() < 960.0 { 40.0 } else { 0.0 }, if self.saved.chords { 130.0 } else { 0.0 });
+        let side = (all.width() * 0.33).min(all.height() - 150.0 - over - under).max(120.0);
+        let cover = Rect::from_center_size(pos2(all.left() + all.width() * 0.222, all.center().y - 32.0 + (over - under) / 2.0), vec2(side, side));
         self.art.paint(ui, song.thumb.as_deref(), cover, false);
         for (y, text, font, color) in [(36.0, &song.title, bold(24.0), paper()), (66.0, &song.artist, body(16.0), Color32::from_white_alpha(190))] {
             let galley = one_line(ui, text, font, color, side);
             ui.painter().galley(cover.center_bottom() + vec2(-galley.size().x / 2.0, y - galley.size().y / 2.0), galley, color);
         }
+        let chords = self.chords.as_deref().filter(|_| self.saved.chords);
+        if self.saved.chords { chord_strip(ui, cover.center_bottom() + vec2(0.0, 92.0), chords, self.player.position()) }
         ui.set_opacity(steady);
         let corner = Rect::from_min_size(all.min + vec2(12.0, 10.0), vec2(34.0, 34.0));
         if ui.scope_builder(UiBuilder::new().max_rect(corner), |ui| icon(ui, sign::DOWN, "Close the lyrics", true, false)).inner { self.side = None }
-        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(corner.right_top() + vec2(6.0, 2.0), vec2(224.0, 30.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            for (i, (name, on)) in [("Romanize", &mut self.saved.romanize), ("Translate", &mut self.saved.translate)].into_iter().enumerate() {
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(corner.right_top() + vec2(6.0, 2.0), vec2((all.width() * 0.445 - 58.0).max(300.0), 30.0))).layout(Layout::left_to_right(Align::Center).with_main_wrap(true)), |ui| {
+            let mut sound = false;
+            let (got, preparing) = (crate::karaoke::GOT.load(std::sync::atomic::Ordering::Relaxed), self.player.preparing());
+            if preparing { ui.ctx().request_repaint_after(Duration::from_millis(250)) }
+            for (i, (name, on)) in [("Romanize", &mut self.saved.romanize), ("Translate", &mut self.saved.translate), ("Karaoke", &mut self.saved.tune.karaoke), ("Chords", &mut self.saved.chords)].into_iter().enumerate() {
                 let (fill, ink) = if *on { (Color32::from_white_alpha(225), Color32::BLACK) } else { (Color32::from_white_alpha(26), Color32::WHITE) };
-                let r = ui.add(egui::Button::selectable(*on, RichText::new(name).font(bold(13.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand);
-                if r.on_hover_text(["In Latin letters, made on this PC", "Sends the lyrics to Unison and Google Translate"][i]).clicked() {
+                let r = ui.add(egui::Button::selectable(*on, RichText::new(if i == 2 && *on && got < 100 { format!("Karaoke {got}%") } else if i == 2 && preparing { "Karaoke…".into() } else { name.to_string() }).font(bold(13.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand);
+                if r.on_hover_text(["In Latin letters, made on this PC", "Sends the lyrics to Unison and Google Translate", "Takes the singer out, on this PC. The first time, it downloads 79 MB", "Chords above the lyrics, heard from the song on this PC"][i]).clicked() {
                     *on = !*on;
                     self.unsaved.get_or_insert_with(std::time::Instant::now);
-                    self.extra_pressed = *on;
-                    if self.extras[i].is_none() { self.extras_for[i] = 0 } // ask again if it failed before
+                    match i {
+                        2 => sound = true,
+                        3 => {}
+                        _ => { self.extra_pressed = *on; if self.extras[i].is_none() { self.extras_for[i] = 0 } } // ask again if it failed before
+                    }
                 }
             }
+            if sound { act = Some(Act::Sing) }
         });
 
         let words = Rect::from_min_max(pos2(all.left() + all.width() * 0.445, all.top() + 34.0), pos2(all.right() - all.width() * 0.045, all.bottom()));
@@ -686,7 +776,7 @@ impl App {
             let (timed, at) = (found.synced(), self.player.position());
             let now = found.lines.iter().rposition(|l| l.at.is_some_and(|t| t <= at));
             let extras = [(self.saved.romanize, &self.extras[0]), (self.saved.translate, &self.extras[1])].map(|(on, e)| e.as_ref().filter(|_| on));
-            let shape = (all.size() * self.saved.lyric_size, extras.map(|e| e.is_some()));
+            let shape = (all.size() * self.saved.lyric_size, extras.map(|e| e.is_some()), chords.is_some());
             // a new size moves every line, so find the current one again
             let resized = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(ui.scope_id().with("size"), shape), shape) != shape);
             let moved = now != self.lyric_line || resized;
@@ -703,6 +793,9 @@ impl App {
                     let text = if l.text.trim().is_empty() { "♪" } else { &l.text };
                     let mut job = LayoutJob::simple(text.into(), bold(size), Color32::PLACEHOLDER, ui.available_width());
                     job.wrap.break_anywhere = false;
+                    // the chords stand above each row
+                    let sharp = timed && chords.is_some();
+                    if sharp { job.sections[0].format.line_height = Some(size * 2.0) }
                     let galley = ui.painter().layout_job(job);
                     let more: Vec<_> = extras.iter().flatten().filter_map(|e| e.get(i).filter(|l| !l.text.is_empty()))
                         .map(|l| (l, ui.painter().layout(l.text.clone(), body(size * 0.55), Color32::PLACEHOLDER, ui.available_width()))).collect();
@@ -721,6 +814,10 @@ impl App {
                     let (light, blur, lit) = (glide("light", light), glide("blur", blur), glide("lit", if now == Some(i) { 1.0 } else { 0.0 }));
                     if !ui.is_rect_visible(rect) { continue }
                     soft(ui.painter(), rect.min, &galley, light, blur);
+                    if let (Some(chords), Some(start), true) = (chords, l.at, sharp) {
+                        let end = found.lines.get(i + 1).and_then(|l| l.at).unwrap_or(self.length).max(start);
+                        chords_over(ui.painter(), rect.min, &galley, text, l, end, chords, size, light + (255.0 - light) * lit);
+                    }
                     let mut under = rect.min + vec2(0.0, galley.size().y + 4.0);
                     for (l, g) in &more {
                         // word by word where the timing is known, else the whole line
@@ -851,10 +948,10 @@ const PANEL: f32 = 320.0;
 /// Room the window's three buttons take at the top right.
 const BUTTONS: f32 = 138.0;
 
-/// A strip along the top that moves the window, like a title bar.
+/// A strip along the top that moves the window, like a title bar. Over the lyrics it starts after their switches.
 fn grip(ui: &Ui, id: &str, height: f32) {
     let all = ui.ctx().content_rect();
-    let strip = Rect::from_min_max(all.min + vec2(if height < 40.0 { 280.0 } else { 0.0 }, 0.0), pos2(all.right(), all.top() + height));
+    let strip = Rect::from_min_max(all.min + vec2(if height < 40.0 { 430.0 } else { 0.0 }, 0.0), pos2(all.right(), all.top() + height));
     let r = ui.interact(strip, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG);
     if r.double_clicked() { ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui))) }
     else if r.drag_started_by(egui::PointerButton::Primary) { ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag) }

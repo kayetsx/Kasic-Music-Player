@@ -1,6 +1,6 @@
 //! Plays one song, from memory or while it loads. rodio does the decoding and the sound output.
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source, cpal::{self, ErrorKind, traits::{DeviceTrait, HostTrait}}};
-use crate::{stream::Pieces, tune::{Shared, Tuned}};
+use crate::{karaoke::Track, stream::Pieces, tune::{Shared, Tuned}};
 use std::{io::Cursor, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, thread, time::Duration};
 
 #[derive(Clone)]
@@ -41,6 +41,7 @@ pub fn outputs() -> Vec<String> { cpal::default_host().output_devices().into_ite
 
 impl Player {
     pub fn load(&mut self, song: Sound, at: Duration, playing: bool) -> Result<(), String> {
+        if let Sound::Long(_) = song { *self.tune.song.lock().unwrap() = None }
         self.song = Some(song);
         self.begin(at, playing)
     }
@@ -65,13 +66,13 @@ impl Player {
         let now = Arc::new(now);
         self.now = Some(now.clone());
         match self.song.clone().ok_or("Nothing is loaded.")? {
-            Sound::Whole(data) => { now.append(Tuned::new(decode(data)?, self.tune.clone())); if !at.is_zero() { self.seek(at) } }
+            Sound::Whole(data) => { now.append(Tuned::new(decode(data.clone())?, self.tune.clone(), Some(self.track(data)))); if !at.is_zero() { self.seek(at) } }
             Sound::Long(pieces) => {
                 self.from = at;
                 self.waiting.store(true, Relaxed);
                 let (waiting, stop, trouble, tune) = (self.waiting.clone(), self.stop.clone(), self.trouble.clone(), self.tune.clone());
                 thread::spawn(move || match pieces.open(at, stop, trouble.clone()) {
-                    Ok(sound) => { now.append(Tuned::new(sound, tune)); waiting.store(false, Relaxed) }
+                    Ok(sound) => { now.append(Tuned::new(sound, tune, None)); waiting.store(false, Relaxed) }
                     // still `waiting`, so the song doesn't count as finished before recover() tells
                     Err(e) => *trouble.lock().unwrap() = Some(e),
                 });
@@ -79,6 +80,17 @@ impl Player {
         }
         Ok(())
     }
+
+    /// The song's version without the singer: goes on with it when the same song starts again.
+    fn track(&self, data: Arc<[u8]>) -> Arc<Track> {
+        let mut now = self.tune.song.lock().unwrap();
+        if let Some((_, track)) = now.as_ref().filter(|s| Arc::ptr_eq(&s.0, &data)) { return track.clone() }
+        let track = Arc::new(Track::default());
+        *now = Some((data, track.clone()));
+        track
+    }
+    /// Karaoke is on, but the singer is still there: its download or its first seconds aren't ready.
+    pub fn preparing(&self) -> bool { self.tune.karaoke() && self.whole().is_some() && self.tune.song.lock().unwrap().as_ref().is_some_and(|s| !s.1.ready()) }
 
     /// Lets go of what plays now. New flags for the next: the old song's threads keep theirs.
     fn halt(&mut self) {
@@ -106,8 +118,10 @@ impl Player {
         self.begin(at, playing)
     }
 
-    pub fn stop(&mut self) { self.halt(); self.song = None }
+    pub fn stop(&mut self) { self.halt(); self.song = None; *self.tune.song.lock().unwrap() = None }
     pub fn waiting(&self) -> bool { self.waiting.load(Relaxed) }
+    /// The song's data, when all of it is here.
+    pub fn whole(&self) -> Option<Arc<[u8]>> { match &self.song { Some(Sound::Whole(data)) => Some(data.clone()), _ => None } }
     pub fn loaded(&self) -> bool { self.song.is_some() }
     pub fn finished(&self) -> bool { !self.waiting() && self.now.as_ref().is_some_and(|p| p.empty()) }
     pub fn playing(&self) -> bool { self.now.as_ref().is_some_and(|p| !p.is_paused() && (self.waiting() || !p.empty())) }

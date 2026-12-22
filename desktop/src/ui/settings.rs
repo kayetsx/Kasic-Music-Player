@@ -105,7 +105,7 @@ fn careful(ui: &mut Ui, sure: &mut Option<&'static str>, text: &'static str) -> 
 fn choice(ui: &mut Ui, now: &str, all: &[&str]) -> Option<usize> {
     let mut picked = None;
     let r = ui.add(egui::Button::new(RichText::new(now).font(bold(14.0))).fill(rule()).truncate()).on_hover_cursor(CursorIcon::PointingHand);
-    Popup::menu(&r).show(|ui| for (i, name) in all.iter().enumerate() { if ui.selectable_label(*name == now, *name).clicked() { picked = Some(i) } });
+    Popup::menu(&r).show(|ui| for (i, name) in all.iter().enumerate() { if menu_item(ui, name, *name == now) { picked = Some(i) } });
     picked
 }
 
@@ -252,6 +252,8 @@ impl App {
                 for (i, (title, about, on)) in [("Romanize", "Adds a line in Latin letters, made on this PC.", &mut self.saved.romanize), ("Translate", "Adds a line in Windows' language. The lyrics are sent to Unison and Google Translate.", &mut self.saved.translate)].into_iter().enumerate() {
                     if rows.switch(ui, title, about, on) { keep = true; if self.extras[i].is_none() { self.extras_for[i] = 0 } }
                 }
+                keep |= rows.switch(ui, "Chords", "Major and minor chords above the lyrics, heard from the song on this PC. A guess: check them by ear.", &mut self.saved.chords);
+                if rows.switch(ui, "Karaoke", "Takes the singer out until Kasic closes. It works on this PC, after a one-time download of 79 MB.", &mut self.saved.tune.karaoke) { self.sing() }
                 rows.row(ui, "Text size", "How big the lyrics are.", |ui| {
                     let mut size = self.saved.lyric_size - 0.6;
                     ui.label(RichText::new(format!("{:.0}%", self.saved.lyric_size * 100.0)).size(13.0).color(dim()));

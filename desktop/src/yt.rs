@@ -67,10 +67,15 @@ pub static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
 
 pub const OFFLINE: &str = "Can't reach YouTube Music. Check your internet connection.";
 
+pub const BOT_CHECK: &str = "YouTube asks for a bot check. Trying again later usually works.";
+/// Trouble that every song has now, and that goes away.
+pub fn passing(e: &str) -> bool { e == OFFLINE || e == BOT_CHECK }
+
 /// What went wrong, in words for the listener.
 fn plain(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(401) if account::signed_in() => "Your sign-in has expired. Sign out and in again.".into(),
+        ureq::Error::StatusCode(429) => BOT_CHECK.into(),
         ureq::Error::StatusCode(c) => format!("YouTube Music answered {c}."),
         _ => OFFLINE.into(),
     }
@@ -263,7 +268,7 @@ fn without_tag(piece: &[u8]) -> &[u8] {
 fn friendly(reason: &str) -> String {
     let r = reason.to_lowercase();
     if r.contains("age") && (r.contains("confirm") || r.contains("restricted")) { "This song is age-restricted on YouTube.".into() }
-    else if r.contains("bot") { "YouTube asks for a bot check. Trying again later usually works.".into() }
+    else if r.contains("bot") { BOT_CHECK.into() }
     else { reason.into() }
 }
 

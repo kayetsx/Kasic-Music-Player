@@ -26,6 +26,15 @@ impl Line {
         (self.text.len(), self.text.len(), 1.0)
     }
 
+    /// The byte of the text that's sung at `when`; evenly over the line until `end` where words have no timing.
+    pub fn place(&self, when: Duration, end: Duration) -> usize {
+        if !self.words.is_empty() { let (from, to, part) = self.sung(when); return from + ((to - from) as f32 * part) as usize }
+        let start = self.at.unwrap_or_default();
+        // singers don't stretch a short line over a long rest
+        let long = end.saturating_sub(start).min(Duration::from_millis(350) * self.text.chars().count() as u32).max(Duration::from_millis(1));
+        (self.text.len() as f32 * when.saturating_sub(start).div_duration_f32(long).min(1.0)) as usize
+    }
+
     /// This line in other letters, each word sung while its original is. `marks`: ends in this text, and in the new one.
     pub fn respelled(&self, text: &str, marks: &[(usize, usize)]) -> Line {
         let when = |byte: usize, begins: bool| {
@@ -251,6 +260,13 @@ mod tests {
         // marks that make no sense are left out, and a line without word timing has none
         assert_eq!(l.respelled("ō", &[(3, 1), (6, 9), (13, 2)]).words, [(secs(1), secs(6), 2)]);
         assert!(untimed("君")[0].respelled("kimi", &[(3, 4)]).words.is_empty());
+    }
+    #[test] fn chords_find_their_word() {
+        let secs = Duration::from_secs;
+        let l = Line { at: Some(secs(1)), text: "abcd efgh".into(), words: vec![(secs(1), secs(3), 4), (secs(5), secs(6), 9)] };
+        assert_eq!([1, 2, 4, 9].map(|s| l.place(secs(s), secs(9))), [0, 2, 4, 9]);
+        let l = Line { words: vec![], ..l };
+        assert_eq!([0, 1, 9].map(|s| l.place(secs(s), secs(3))), [0, 0, 9]);
     }
     #[test] fn radicals_become_kanji() { assert_eq!(real_kanji("会った\u{2f47}から\u{2f3c}x"), "会った日から心x") }
     #[test] fn translations_stay_with_their_lines() {

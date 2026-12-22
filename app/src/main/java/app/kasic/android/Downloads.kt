@@ -33,6 +33,8 @@ object Downloads {
 
     /** The player's resolving source (watch URL -> stream), set by [PlaybackService]. */
     var upstream: DataSource.Factory? = null
+    /** All the ways the player gets a song: saved, played before, or from YouTube. Set by [PlaybackService]. */
+    @Volatile var player: DataSource.Factory? = null
 
     private val prefs get() = Solver.app.getSharedPreferences("downloads", android.content.Context.MODE_PRIVATE)
     /** oldest first */
@@ -80,18 +82,13 @@ object Downloads {
         if (song.url in progress) return
         progress[song.url] = 0f
         thread {
-            var result: Result<Unit>
-            do {
-                // always from the beginning: the rest could come from another source in another format, and the two don't join up
-                cache(Solver.app).removeResource(song.url)
-                result = runCatching { fetch(song.url, up) }
-                // YouTube refused this source: try the next one, as the player does
-            } while (result.exceptionOrNull()?.let(::isRefused) == true && YtMusic.nextSource(song.url))
-            result.onSuccess { active.remove(song.url); saved.add(song); store() }
+            // always from the beginning: the rest could come from another source in another format, and the two don't join up
+            runCatching { eachSource(song.url) { cache(Solver.app).removeResource(song.url); fetch(song.url, up) } }.onSuccess { active.remove(song.url); saved.add(song); store() }
              .onFailure {
                 android.util.Log.w("Kasic", "download failed", it)
                 // no connection: remember the song and start again next time
                 if (isOffline(it)) onError("No connection: the download starts again next time you open Kasic")
+                else if (YtMusic.botChecked) onError("YouTube asks for a bot check: the download starts again next time you open Kasic")
                 else { active.remove(song.url); store(); cache(Solver.app).removeResource(song.url); onError("Download failed: ${it.message}") }
             }
             progress.remove(song.url)
@@ -101,6 +98,18 @@ object Downloads {
     private fun fetch(url: String, up: DataSource.Factory) {
         val source = CacheDataSource.Factory().setCache(cache(Solver.app)).setUpstreamDataSourceFactory(up).createDataSource()
         CacheWriter(source, DataSpec(url.toUri()), null) { length, done, _ -> if (length > 0) progress[url] = done.toFloat() / length }.cache()
+    }
+
+    /** Does [job] with each source in turn, as long as YouTube refuses them, like the player does. It hears whether this is a new try. */
+    fun <T> eachSource(url: String, job: (again: Boolean) -> T): T {
+        var tries = 0
+        while (true) {
+            val at = YtMusic.source(url)
+            try { return job(tries > 0) } catch (e: Exception) {
+                // the player may have moved on to the next one meanwhile: then that one gets its turn
+                if (!isRefused(e) || ++tries == 2 * YtMusic.SOURCES || YtMusic.source(url) == at && !YtMusic.nextSource(url)) throw e
+            }
+        }
     }
 
     private fun isRefused(e: Throwable) = generateSequence(e) { it.cause }.take(10).any { it is HttpDataSource.InvalidResponseCodeException && it.responseCode == 403 }

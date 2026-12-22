@@ -1,7 +1,7 @@
 //! What Kasic keeps on this PC, in %LOCALAPPDATA%\Kasic: settings, likes, downloads, and the sign-in, encrypted by Windows for this user.
 use crate::{tune::{MOST, Tune}, yt::Song};
 use serde_json::{Value, json};
-use std::{collections::{HashSet, VecDeque}, fs, io::Write, path::PathBuf, ptr, time::Duration};
+use std::{collections::{HashSet, VecDeque}, fs, io::{ErrorKind, Write}, path::{Path, PathBuf}, ptr, thread, time::Duration};
 use windows_sys::Win32::{Foundation::LocalFree, Globalization::GetUserDefaultLocaleName, Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData}};
 
 pub fn dir() -> PathBuf { PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Kasic") }
@@ -31,6 +31,8 @@ pub struct Saved {
     pub approve: bool,
     pub romanize: bool,
     pub translate: bool,
+    /// chords above the lyrics
+    pub chords: bool,
     /// 1 is as designed
     pub lyric_size: f32,
     pub lyric_blur: bool,
@@ -49,8 +51,21 @@ pub struct Saved {
 }
 
 impl Saved {
-    pub fn load() -> Self {
-        Self::from(&fs::read(dir().join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+    /// And what to tell the listener, if the settings couldn't be read.
+    pub fn load() -> (Self, Option<String>) { Self::load_from(&dir().join("settings.json")) }
+
+    fn load_from(path: &Path) -> (Self, Option<String>) {
+        for _ in 0..5 {
+            match fs::read(path) {
+                Ok(b) => match serde_json::from_slice::<Value>(&b) { Ok(v) if v.is_object() => return (Self::from(&v), None), _ => break },
+                Err(e) if e.kind() == ErrorKind::NotFound => return (Self::from(&Value::Null), None),
+                // another program has it open
+                Err(_) => thread::sleep(Duration::from_millis(200)),
+            }
+        }
+        // kept aside: the next save would write over the likes and downloads in it
+        let _ = fs::rename(path, path.with_extension("bad.json"));
+        (Self::from(&Value::Null), Some("Your settings couldn't be read, so Kasic starts with new ones. The old file is kept as settings.bad.json".into()))
     }
 
     fn from(v: &Value) -> Self {
@@ -65,12 +80,13 @@ impl Saved {
             approve: v["approve"].as_bool().unwrap_or(true),
             romanize: v["romanize"] == true,
             translate: v["translate"] == true,
+            chords: v["chords"] == true,
             lyric_size: (v["lyric_size"].as_f64().unwrap_or(1.0) as f32).clamp(0.6, 1.4),
             lyric_blur: v["lyric_blur"] != false,
             autoplay: v["autoplay"] != false,
             clean: v["clean"] == true,
             output: v["output"].as_str().map(Into::into),
-            tune: Tune { bands: std::array::from_fn(|i| (v["bands"][i].as_f64().unwrap_or(0.0) as f32).clamp(-MOST, MOST)), mono: v["mono"] == true },
+            tune: Tune { bands: std::array::from_fn(|i| (v["bands"][i].as_f64().unwrap_or(0.0) as f32).clamp(-MOST, MOST)), mono: v["mono"] == true, karaoke: false },
             likes: list("likes").filter_map(|i| Some(i.as_str()?.to_string())).collect(),
             downloads: list("downloads").filter_map(|d| Some((song(d)?, Duration::from_secs(d["seconds"].as_u64()?)))).collect(),
             getting: list("getting").filter_map(song).collect(),
@@ -79,7 +95,7 @@ impl Saved {
 
     fn json(&self) -> Value {
         let song = |s: &Song| json!({"id": s.id, "title": s.title, "artist": s.artist, "thumb": s.thumb});
-        json!({"theme": self.theme, "volume": self.volume, "name": self.name, "approve": self.approve, "romanize": self.romanize, "translate": self.translate,
+        json!({"theme": self.theme, "volume": self.volume, "name": self.name, "approve": self.approve, "romanize": self.romanize, "translate": self.translate, "chords": self.chords,
             "lyric_size": self.lyric_size, "lyric_blur": self.lyric_blur, "autoplay": self.autoplay, "clean": self.clean, "output": self.output, "bands": self.tune.bands, "mono": self.tune.mono, "likes": self.likes,
             "downloads": self.downloads.iter().map(|(s, d)| { let mut o = song(s); o["seconds"] = d.as_secs().into(); o }).collect::<Vec<_>>(),
             "getting": self.getting.iter().map(song).collect::<Vec<_>>()})
@@ -156,13 +172,25 @@ mod tests {
         assert_eq!((back.theme, back.volume, back.approve, back.translate, back.likes.len()), (1, 0.5, false, true, 1));
         assert_eq!(back.downloads, vec![song("abcdefghi-_")]); // a name that isn't a YouTube id never becomes a path
         assert_eq!(back.getting, [song("12345678901").0]);
-        let mut s = Saved { clean: true, output: Some("Headphones".into()), autoplay: false, lyric_size: 1.2, tune: Tune { bands: [3.0; 10], mono: true }, name: "Me".into(), ..back };
+        let mut s = Saved { clean: true, output: Some("Headphones".into()), autoplay: false, lyric_size: 1.2, tune: Tune { bands: [3.0; 10], mono: true, karaoke: false }, name: "Me".into(), ..back };
         let back = Saved::from(&s.json());
         assert_eq!((back.clean, back.output.as_deref(), back.autoplay, back.lyric_size, back.tune), (true, Some("Headphones"), false, 1.2, s.tune));
         s.reset();
         assert!(!s.clean && s.autoplay && s.lyric_blur && s.output.is_none() && s.tune == Tune::default());
         assert_eq!((s.name.as_str(), s.likes.len(), s.downloads.len(), s.getting.len()), ("Me", 1, 1, 1));
         assert!(Saved::from(&Value::Null).approve && song_file("..\\account").is_none());
+    }
+    #[test] fn damaged_settings_are_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("kasic-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert!(Saved::load_from(&path).1.is_none()); // the first start
+        fs::write(&path, r#"{"likes":["a"]}"#).unwrap();
+        assert_eq!(Saved::load_from(&path).0.likes.len(), 1);
+        fs::write(&path, r#"{"likes":["a""#).unwrap();
+        assert!(Saved::load_from(&path).1.is_some() && !path.exists());
+        assert_eq!(fs::read(dir.join("settings.bad.json")).unwrap(), br#"{"likes":["a""#);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test] fn sign_in_is_encrypted() {
         let sealed = seal(b"SAPISID=secret", true).unwrap();

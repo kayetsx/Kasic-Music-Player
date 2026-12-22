@@ -48,7 +48,8 @@ class PlaybackService : MediaSessionService() {
         Downloads.resume()
         // downloaded songs are read from their own store first, so they play with no connection
         val saved = CacheDataSource.Factory().setCache(Downloads.cache(this)).setUpstreamDataSourceFactory(cached).setCacheWriteDataSinkFactory(null)
-        val player = ExoPlayer.Builder(this)
+        Downloads.player = saved
+        val player = ExoPlayer.Builder(this, SongRenderers(this))
             .setMediaSourceFactory(DefaultMediaSourceFactory(saved))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
@@ -58,13 +59,21 @@ class PlaybackService : MediaSessionService() {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) { Sleep.afterSong = false; player.pauseAtEndOfMediaItems = false }
             }
+            /** songs in a row that couldn't be played */
+            private var failed = 0
+            override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) failed = 0 }
             override fun onPlayerError(error: PlaybackException) {
                 // YouTube refused this source (403): switch the song to the next source and carry on from the same spot
                 val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
                 val page = player.currentMediaItem?.mediaId ?: return
                 if (code == 403 && YtMusic.nextSource(page)) {
                     cache(this@PlaybackService).removeResource(page) // the next source may send another format: don't splice the two
-                    player.prepare(); player.play()
+                    player.prepare() // plays on by itself, unless it was paused
+                } else if (skips(error.errorCode, Downloads.isOffline(error) || YtMusic.botChecked, failed) && player.hasNextMediaItem() && !Session.listening) {
+                    // this song can't be played: the queue goes on without it
+                    failed++
+                    android.widget.Toast.makeText(Solver.app, "Skipped ${player.mediaMetadata.title}: it can't be played", android.widget.Toast.LENGTH_SHORT).show()
+                    player.seekToNextMediaItem(); player.prepare()
                 }
             }
         })
@@ -150,6 +159,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        /** Whether to go on with the next song: the fault is this song's own (loading or reading it), and it isn't the third in a row. */
+        internal fun skips(code: Int, passing: Boolean, failed: Int) = code in 2000..3999 && !passing && failed < 2
+
         private var cache: SimpleCache? = null
 
         /** One cache per process: SimpleCache refuses a second instance on the same folder. */
@@ -164,6 +176,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         main.removeCallbacks(tick)
         Session.leave(); Session.player = null
+        Karaoke.switch(false) {}; Karaoke.playing = null
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()
