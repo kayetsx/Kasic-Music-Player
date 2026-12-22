@@ -20,7 +20,7 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 # media keys and Windows' media controls
 souvlaki = "0.8.3"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinHttp", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 lto = true

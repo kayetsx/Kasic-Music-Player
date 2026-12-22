@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod account;
 mod art;
+mod http2;
 mod lyrics;
 mod media;
 mod player;

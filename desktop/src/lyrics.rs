@@ -1,5 +1,5 @@
 //! Lyrics from open sources, best first: Unison, LRCLIB, then YouTube Music's own tab. Ported from the Android app's Lyrics.kt.
-use crate::{store, yt::{self, HTTP, Song}};
+use crate::{http2, store, yt::{self, HTTP, Song}};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{hash::{DefaultHasher, Hash, Hasher}, sync::LazyLock, time::Duration};
@@ -109,11 +109,12 @@ fn google(lines: &[Line], lang: &str) -> Result<(Vec<String>, bool), String> {
     // it takes a few thousand letters at a time
     for some in full.chunks(40) {
         let text = some.iter().map(|&i| lines[i].text.as_str()).collect::<Vec<_>>().join("\n");
-        let reply: Value = HTTP.post("https://translate.googleapis.com/translate_a/single").query_pairs([("client", "gtx"), ("sl", "auto"), ("tl", lang), ("dt", "t")])
-            .send_form([("q", text)]).and_then(|mut r| r.body_mut().read_json()).map_err(|e| match e {
-                ureq::Error::StatusCode(429) => "Google Translate wants a break. Try again in a while",
-                _ => "Couldn't reach Google Translate",
-            })?;
+        let path = format!("/translate_a/single?client=gtx&sl=auto&dt=t&tl={}", http2::encode(lang));
+        let reply: Value = match http2::post("translate.googleapis.com", &path, &format!("q={}", http2::encode(&text))) {
+            Some((429, _)) => return Err("Google Translate wants a break. Try again in a while".into()),
+            Some((200, body)) => serde_json::from_slice(&body).ok(),
+            _ => None,
+        }.ok_or("Couldn't reach Google Translate")?;
         if reply[2] == lang { continue }
         let Some(cut) = cut(&reply, some.len()) else { whole = false; continue };
         for (&i, new) in some.iter().zip(cut) {

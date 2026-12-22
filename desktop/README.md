@@ -38,7 +38,7 @@ makensis installer.nsi     # target/Kasic-<version>-setup.exe, needs NSIS 3
 
 Without the Windows SDK, use Rust's own linker: `rustup override set stable-x86_64-pc-windows-gnu`, with MinGW's `windres` on the PATH for the icon.
 
-`src/yt.rs` talks to YouTube Music, `src/lyrics.rs` finds lyrics, `src/player.rs` plays, `src/tune.rs` is the equalizer, `src/art.rs` loads covers, `src/account.rs` and `src/signin.rs` handle the Google sign-in, `src/session.rs` is Listen together, `src/store.rs` keeps files on this PC, `src/ui.rs` and `src/ui/settings.rs` draw the window and `src/main.rs` ties them together.
+`src/yt.rs` talks to YouTube Music, `src/lyrics.rs` finds lyrics, `src/player.rs` plays, `src/tune.rs` is the equalizer, `src/http2.rs` asks Google Translate, `src/art.rs` loads covers, `src/account.rs` and `src/signin.rs` handle the Google sign-in, `src/session.rs` is Listen together, `src/store.rs` keeps files on this PC, `src/ui.rs` and `src/ui/settings.rs` draw the window and `src/main.rs` ties them together.
 
 Lyrics come from [Unison](https://unison.betterlyrics.org) (word by word, credited under each song as it asks), LRCLIB or YouTube Music.
 
