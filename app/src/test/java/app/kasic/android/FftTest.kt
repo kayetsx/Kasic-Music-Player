@@ -7,8 +7,10 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class FftTest {
-    @Test fun findsTonesAndGoesBack() {
-        val n = 40; val f = Fft(n)
+    @Test fun findsTonesAndGoesBack() = listOf(40, 48).forEach { n -> check(n) }
+
+    private fun check(n: Int) {
+        val f = Fft(n)
         val a = FloatArray(n) { ((it * 7) % 11 - 5).toFloat() }; val b = FloatArray(n) { ((it * 3) % 7 - 3).toFloat() }
         val re = a.copyOf(); val im = b.copyOf()
         f.run(re, im)

@@ -40,6 +40,15 @@ object ExtraLines {
     var translate get() = meaning; set(on) { meaning = on; prefs.edit().putBoolean("translate", on).apply() }
 }
 
+/** Half tones the song is moved up or down, at the same speed: easier to sing, or to play with its chords. For one song. */
+object Key {
+    var by by mutableStateOf(0); private set
+    fun move(to: Int) {
+        by = to.coerceIn(-6, 6)
+        Session.player?.playbackParameters = androidx.media3.common.PlaybackParameters(1f, Math.pow(2.0, by / 12.0).toFloat())
+    }
+}
+
 /** Lyrics in Latin letters, and in the phone's language: a line for each line, empty where it adds nothing. As the desktop app does it. */
 object Extras {
     // --- Latin letters: made on the phone, also offline ---

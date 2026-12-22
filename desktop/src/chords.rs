@@ -7,6 +7,8 @@ use std::{f32::consts::TAU, sync::Arc, time::Duration};
 /// 0 to 11 is major from C up, 12 to 23 minor; None where no chord stands out.
 pub type Chord = Option<u8>;
 
+/// The same chord, `key` half tones up or down.
+pub fn moved(c: u8, key: i32) -> u8 { c / 12 * 12 + (c as i32 % 12 + key).rem_euclid(12) as u8 }
 pub fn name(c: u8) -> String { format!("{}{}", ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"][c as usize % 12], if c >= 12 { "m" } else { "" }) }
 
 /// How a chord is held on a guitar, from the low E string up: the fret (-1: not played, 0: open) and the finger (1 to 4, 0: none).

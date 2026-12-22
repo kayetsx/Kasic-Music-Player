@@ -253,7 +253,7 @@ impl App {
                     if rows.switch(ui, title, about, on) { keep = true; if self.extras[i].is_none() { self.extras_for[i] = 0 } }
                 }
                 keep |= rows.switch(ui, "Chords", "Major and minor chords above the lyrics, heard from the song on this PC. A guess: check them by ear.", &mut self.saved.chords);
-                if rows.switch(ui, "Karaoke", "Takes the singer out until Kasic closes. It works on this PC, after a one-time download of 79 MB.", &mut self.saved.tune.karaoke) { self.sing() }
+                if rows.switch(ui, "Karaoke", "Takes the singer out until Kasic closes. It works on this PC, after a one-time download of 42 MB.", &mut self.saved.tune.karaoke) { self.sing() }
                 rows.row(ui, "Text size", "How big the lyrics are.", |ui| {
                     let mut size = self.saved.lyric_size - 0.6;
                     ui.label(RichText::new(format!("{:.0}%", self.saved.lyric_size * 100.0)).size(13.0).color(dim()));

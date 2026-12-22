@@ -1,6 +1,6 @@
 //! What the window shows. Drawing only reads; clicks come back as an [Act].
 pub mod settings;
-use crate::{Act, App, EXPLORE, HOME, Side, View, account, chords::{Chord, name, shape}, lyrics::Line, session, shuffle, yt::{Chip, Item, Kind, Page, Place, Shelf, Song}};
+use crate::{Act, App, EXPLORE, HOME, Side, View, account, chords::{Chord, moved, name, shape}, lyrics::Line, session, shuffle, yt::{Chip, Item, Kind, Page, Place, Shelf, Song}};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Galley, Key, Layout, Margin, Painter, Panel, Pos2, Popup, Rect, Response,
     RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, WidgetInfo, Role, pos2, epaint::text::VariationCoords, text::{CCursor, LayoutJob}, vec2};
 use std::{sync::{Arc, LazyLock, atomic::{AtomicU8, Ordering::Relaxed}}, time::Duration};
@@ -195,7 +195,7 @@ fn chords_over(painter: &Painter, at: Pos2, galley: &Arc<Galley>, text: &str, li
     for (when, c) in chords[first.min(chords.len())..].iter().take_while(|c| c.0 < end) {
         let Some(c) = c else { continue };
         let when = (*when).max(start);
-        let letter = line.place(when, end).min(text.len());
+        let letter = line.place(when).min(text.len());
         let index = text.char_indices().take_while(|(i, _)| *i < letter).count();
         let spot = galley.pos_from_cursor(CCursor { index: index.into(), prefer_next_row: true });
         let name = painter.layout_no_wrap(name(*c), bold(size * 0.5), Color32::PLACEHOLDER);
@@ -731,7 +731,7 @@ impl App {
         let steady = ui.opacity();
         ui.multiply_opacity(appear(ui, "song", self.song_id, 0.5));
         // room for a second line of switches in a narrow window, and for the chords
-        let (over, under) = (if all.width() < 960.0 { 40.0 } else { 0.0 }, if self.saved.chords { 130.0 } else { 0.0 });
+        let (over, under) = (if all.width() < 1300.0 { 40.0 } else { 0.0 }, if self.saved.chords { 130.0 } else { 0.0 });
         let side = (all.width() * 0.33).min(all.height() - 150.0 - over - under).max(120.0);
         let cover = Rect::from_center_size(pos2(all.left() + all.width() * 0.222, all.center().y - 32.0 + (over - under) / 2.0), vec2(side, side));
         self.art.paint(ui, song.thumb.as_deref(), cover, false);
@@ -739,7 +739,10 @@ impl App {
             let galley = one_line(ui, text, font, color, side);
             ui.painter().galley(cover.center_bottom() + vec2(-galley.size().x / 2.0, y - galley.size().y / 2.0), galley, color);
         }
-        let chords = self.chords.as_deref().filter(|_| self.saved.chords);
+        // as they sound in the key that's chosen
+        let key = self.saved.tune.key;
+        let chords: Option<Vec<_>> = self.chords.as_ref().filter(|_| self.saved.chords).map(|c| c.iter().map(|(at, c)| (*at, c.map(|c| moved(c, key)))).collect());
+        let chords = chords.as_deref();
         if self.saved.chords { chord_strip(ui, cover.center_bottom() + vec2(0.0, 92.0), chords, self.player.position()) }
         ui.set_opacity(steady);
         let corner = Rect::from_min_size(all.min + vec2(12.0, 10.0), vec2(34.0, 34.0));
@@ -751,7 +754,7 @@ impl App {
             for (i, (name, on)) in [("Romanize", &mut self.saved.romanize), ("Translate", &mut self.saved.translate), ("Karaoke", &mut self.saved.tune.karaoke), ("Chords", &mut self.saved.chords)].into_iter().enumerate() {
                 let (fill, ink) = if *on { (Color32::from_white_alpha(225), Color32::BLACK) } else { (Color32::from_white_alpha(26), Color32::WHITE) };
                 let r = ui.add(egui::Button::selectable(*on, RichText::new(if i == 2 && *on && got < 100 { format!("Karaoke {got}%") } else if i == 2 && preparing { "Karaoke…".into() } else { name.to_string() }).font(bold(13.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand);
-                if r.on_hover_text(["In Latin letters, made on this PC", "Sends the lyrics to Unison and Google Translate", "Takes the singer out, on this PC. The first time, it downloads 79 MB", "Chords above the lyrics, heard from the song on this PC"][i]).clicked() {
+                if r.on_hover_text(["In Latin letters, made on this PC", "Sends the lyrics to Unison and Google Translate", "Takes the singer out, on this PC. The first time, it downloads 42 MB", "Chords above the lyrics, heard from the song on this PC"][i]).clicked() {
                     *on = !*on;
                     self.unsaved.get_or_insert_with(std::time::Instant::now);
                     match i {
@@ -762,6 +765,17 @@ impl App {
                 }
             }
             if sound { act = Some(Act::Sing) }
+            // easier to sing, or to play: with the chords
+            if (960.0..1300.0).contains(&all.width()) { ui.end_row() }
+            let mut to = key;
+            let pill = |ui: &mut Ui, text: &str, on: bool, hint: &str| {
+                let (fill, ink) = if on { (Color32::from_white_alpha(225), Color32::BLACK) } else { (Color32::from_white_alpha(26), Color32::WHITE) };
+                ui.add(egui::Button::new(RichText::new(text).font(bold(13.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint).clicked()
+            };
+            if pill(ui, "−", false, "The song and its chords half a tone lower") { to = (key - 1).max(-6) }
+            if pill(ui, &if key == 0 { "Key".into() } else { format!("Key {key:+}") }, key != 0, "Back to the song's own key") { to = 0 }
+            if pill(ui, "+", false, "The song and its chords half a tone higher") { to = (key + 1).min(6) }
+            if to != key { self.saved.tune.key = to; self.player.tune.set(self.saved.tune) }
         });
 
         let words = Rect::from_min_max(pos2(all.left() + all.width() * 0.445, all.top() + 34.0), pos2(all.right() - all.width() * 0.045, all.bottom()));
@@ -951,7 +965,7 @@ const BUTTONS: f32 = 138.0;
 /// A strip along the top that moves the window, like a title bar. Over the lyrics it starts after their switches.
 fn grip(ui: &Ui, id: &str, height: f32) {
     let all = ui.ctx().content_rect();
-    let strip = Rect::from_min_max(all.min + vec2(if height < 40.0 { 430.0 } else { 0.0 }, 0.0), pos2(all.right(), all.top() + height));
+    let strip = Rect::from_min_max(all.min + vec2(if height >= 40.0 { 0.0 } else if all.width() < 1300.0 { 430.0 } else { 620.0 }, 0.0), pos2(all.right(), all.top() + height));
     let r = ui.interact(strip, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG);
     if r.double_clicked() { ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui))) }
     else if r.drag_started_by(egui::PointerButton::Primary) { ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag) }

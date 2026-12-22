@@ -59,6 +59,7 @@ class PlaybackService : MediaSessionService() {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) { Sleep.afterSong = false; player.pauseAtEndOfMediaItems = false }
             }
+            override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) { if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && Key.by != 0) Key.move(0) }
             /** songs in a row that couldn't be played */
             private var failed = 0
             override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) failed = 0 }

@@ -11,7 +11,7 @@ import kotlin.math.sin
 
 /**
  * Finds the singer in a few seconds of sound with an MDX-Net model, after Sing in ytm-rs (github.com/grapedjuice/ytm-rs, GPL-3.0).
- * The model is UVR_MDXNET_KARA_2 from Ultimate Vocal Remover: a third lighter than the desktop app's, for phones; voices in the choir can stay.
+ * The model is UVR_MDXNET_3_9662 from Ultimate Vocal Remover, as in the desktop app.
  * shortcut: it was trained on 44.1 kHz and hears most songs at 48 kHz, so a little slowed down; resample if singers stay in too often
  */
 class KaraokeModel(file: String) : AutoCloseable {
@@ -48,13 +48,12 @@ class KaraokeModel(file: String) : AutoCloseable {
         val weight = FloatArray(HEARD); val voice = FloatArray(2 * HEARD)
         OnnxTensor.createTensor(env, seen, longArrayOf(1, 4, BINS.toLong(), TIMES.toLong())).use { input ->
             session.run(mapOf(session.inputNames.first() to input)).use { answer ->
-                val music = (answer[0] as OnnxTensor).floatBuffer
-                check(music.remaining() == 4 * BINS * TIMES) { "not this model's answer" }
+                val found = (answer[0] as OnnxTensor).floatBuffer
+                check(found.remaining() == 4 * BINS * TIMES) { "not this model's answer" }
                 for (t in 0 until TIMES) {
                     re.fill(0f); im.fill(0f)
                     for (k in 0 until BINS) {
-                        // the model gives the music: the singer is what's missing from it
-                        fun v(c: Int) = ((c * BINS + k) * TIMES + t).let { seen.get(it) - music.get(it) * LOUDER }
+                        fun v(c: Int) = ((c * BINS + k) * TIMES + t).let { found.get(it) * LOUDER }
                         val lr = v(0); val li = if (k == 0) 0f else v(1); val rr = v(2); val ri = if (k == 0) 0f else v(3)
                         re[k] = lr - ri; im[k] = li + rr
                         if (k > 0) { re[SIZE - k] = lr + ri; im[SIZE - k] = rr - li }
@@ -75,11 +74,11 @@ class KaraokeModel(file: String) : AutoCloseable {
     }
 
     companion object {
-        private const val SIZE = 5120
+        private const val SIZE = 6144
         private const val HOP = 1024
         private const val BINS = 2048
         private const val TIMES = 256
-        private const val LOUDER = 1.065f // the model's own correction
+        private const val LOUDER = 1.035f // the model's own correction
         /** What the model hears at once, in moments. */
         const val HEARD = HOP * (TIMES - 1)
         /** It's unsure at both ends: those come from the parts beside this one. */
@@ -88,7 +87,7 @@ class KaraokeModel(file: String) : AutoCloseable {
     }
 }
 
-/** Splits sound into its tones: a Fourier transform for sizes made of twos and fives. */
+/** Splits sound into its tones: a Fourier transform for sizes made of twos, threes and fives. */
 class Fft(private val n: Int) {
     private val c = FloatArray(n) { cos(2 * PI * it / n).toFloat() }
     private val s = FloatArray(n) { -sin(2 * PI * it / n).toFloat() }
@@ -98,7 +97,7 @@ class Fft(private val n: Int) {
 
     private fun go(from: Int, step: Int, re: FloatArray, im: FloatArray, at: Int, size: Int) {
         if (size == 1) { re[at] = r[from]; im[at] = m[from]; return }
-        val p = if (size % 2 == 0) 2 else 5
+        val p = if (size % 2 == 0) 2 else if (size % 3 == 0) 3 else 5
         val k = size / p
         for (q in 0 until p) go(from + q * step, step * p, re, im, at + q * k, k)
         if (p == 2) for (i in 0 until k) {

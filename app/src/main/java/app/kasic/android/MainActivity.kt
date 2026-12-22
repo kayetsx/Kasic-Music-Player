@@ -573,21 +573,31 @@ fun LyricsView(n: Now, c: MediaController) {
     val uri = LocalUriHandler.current
     val sound = LocalContext.current
     var chords by remember(n.id) { mutableStateOf<List<Chords.At>?>(null) }
+    var complete by remember(n.id) { mutableStateOf(false) }
     var listening by remember(n.id) { mutableStateOf(false) }
+    val pos by rememberUpdatedState { n.pos }
     LaunchedEffect(n.id, ExtraLines.chords) {
         val url = n.id
-        if (!ExtraLines.chords || chords != null || url == null) return@LaunchedEffect
+        if (!ExtraLines.chords || complete || url == null) return@LaunchedEffect
         listening = true
-        val heard = withContext(Dispatchers.IO) { runCatching { Pcm.of(url) { isActive }?.let(Chords::listen) } }
+        val heard = withContext(Dispatchers.IO) { runCatching {
+            val song = Pcm.of(url) { isActive } ?: return@runCatching null
+            // the ones needed first, then all of them
+            val from = ((pos() / 1000 - 5).coerceAtLeast(0) * song.rate).toInt().coerceAtMost(song.length); val to = (from + 40 * song.rate).coerceAtMost(song.length)
+            if (!song.has(0, song.length) && song.await(from, to) { isActive }) { val first = Chords.listen(song, from, to); withContext(Dispatchers.Main) { chords = first } }
+            if (song.await(0, song.length) { isActive }) Chords.listen(song) else null
+        } }
         listening = false
         chords = heard.getOrElse {
             android.widget.Toast.makeText(sound, "No chords for this song: ${it.message}", android.widget.Toast.LENGTH_SHORT).show(); return@LaunchedEffect
         }
+        complete = chords != null
     }
-    val shown = chords?.takeIf { ExtraLines.chords }
+    // as they sound in the key that's chosen
+    val shown = chords?.takeIf { ExtraLines.chords }?.let { all -> remember(all, Key.by) { all.map { it.copy(chord = it.chord?.let { c -> Chords.moved(c, Key.by) }) } } }
     when {
         l == null -> Column(Modifier.fillMaxSize()) {
-            Row(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { SoundSwitches(listening) }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { SoundSwitches(listening) }
             shown?.let { ChordStrip(it, n.pos) }
             Box(Modifier.fillMaxSize(), Alignment.Center) { if (loading) CircularProgressIndicator(Modifier.size(28.dp), color = Dim, strokeWidth = 2.dp) else Text("No lyrics found for this song.", color = Dim) }
         }
@@ -700,11 +710,21 @@ private fun extra(l: SongLyrics, on: Boolean, nothing: String, make: suspend (Li
 private fun SoundSwitches(listening: Boolean) {
     val context = LocalContext.current
     val tell = { text: String -> android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_LONG).show() }
-    LineSwitch(Karaoke.progress?.let { "Karaoke $it%" } ?: "Karaoke", Karaoke.on, false) {
-        if (it) tell(if (Karaoke.installed) "Taking the singer out. The parts that are ready play without a voice" else "Karaoke downloads 53 MB once, then works on your phone")
+    LineSwitch(Karaoke.progress?.takeIf { it > 0 }?.let { "Karaoke $it%" } ?: "Karaoke", Karaoke.on, Karaoke.progress == 0) {
+        if (it) tell(if (Karaoke.installed) "The singer leaves as soon as the next part is ready. Slower phones need longer the first time" else "Karaoke downloads 30 MB once, then works on your phone")
         Karaoke.switch(it, tell)
     }
     LineSwitch("Chords", ExtraLines.chords, ExtraLines.chords && listening) { ExtraLines.chords = it }
+    // easier to sing, or to play: with the chords
+    KeyStep("\u2212", "Half a tone lower") { Key.move(Key.by - 1) }
+    KeyStep(if (Key.by == 0) "Key" else "Key ${"%+d".format(Key.by)}", "The song's own key", Key.by != 0) { Key.move(0) }
+    KeyStep("+", "Half a tone higher") { Key.move(Key.by + 1) }
+}
+
+@Composable
+private fun KeyStep(label: String, does: String, on: Boolean = false, press: () -> Unit) {
+    Text(label, Modifier.clip(CircleShape).background(if (on) Paper else Panel).clickable(onClickLabel = does, role = Role.Button, onClick = press).padding(horizontal = 14.dp, vertical = 8.dp),
+        color = if (on) Bg else Paper, fontWeight = FontWeight.Bold, fontSize = 13.sp)
 }
 
 @Composable
@@ -802,9 +822,9 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
 
 /** What this version brings, shown once after an update. Rewrite for every release. */
 private val NEWS = listOf(
-    "Karaoke" to "Takes the singer out of any song, on your phone. Under Lyrics. It downloads 53 MB once, and a song takes a while the first time.",
-    "Chords" to "The chords above the words, and how to hold them on a guitar.",
-    "Listen together" to "Invites open Kasic on a PC too, and a link says so when its session has ended.",
+    "Karaoke" to "Much faster, with a lighter model: it downloads 30 MB once. On slower phones the singer still stays for the first part of a new song.",
+    "Chords" to "They show up within seconds.",
+    "Key" to "Move a song and its chords higher or lower to sing or play along, and back to normal. Under Lyrics.",
 )
 
 /** This version's name if the app was updated (not freshly installed) since it last opened, else null. Remembers that it asked. */

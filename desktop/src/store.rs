@@ -86,7 +86,7 @@ impl Saved {
             autoplay: v["autoplay"] != false,
             clean: v["clean"] == true,
             output: v["output"].as_str().map(Into::into),
-            tune: Tune { bands: std::array::from_fn(|i| (v["bands"][i].as_f64().unwrap_or(0.0) as f32).clamp(-MOST, MOST)), mono: v["mono"] == true, karaoke: false },
+            tune: Tune { bands: std::array::from_fn(|i| (v["bands"][i].as_f64().unwrap_or(0.0) as f32).clamp(-MOST, MOST)), mono: v["mono"] == true, karaoke: false, key: 0 },
             likes: list("likes").filter_map(|i| Some(i.as_str()?.to_string())).collect(),
             downloads: list("downloads").filter_map(|d| Some((song(d)?, Duration::from_secs(d["seconds"].as_u64()?)))).collect(),
             getting: list("getting").filter_map(song).collect(),
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!((back.theme, back.volume, back.approve, back.translate, back.likes.len()), (1, 0.5, false, true, 1));
         assert_eq!(back.downloads, vec![song("abcdefghi-_")]); // a name that isn't a YouTube id never becomes a path
         assert_eq!(back.getting, [song("12345678901").0]);
-        let mut s = Saved { clean: true, output: Some("Headphones".into()), autoplay: false, lyric_size: 1.2, tune: Tune { bands: [3.0; 10], mono: true, karaoke: false }, name: "Me".into(), ..back };
+        let mut s = Saved { clean: true, output: Some("Headphones".into()), autoplay: false, lyric_size: 1.2, tune: Tune { bands: [3.0; 10], mono: true, karaoke: false, key: 0 }, name: "Me".into(), ..back };
         let back = Saved::from(&s.json());
         assert_eq!((back.clean, back.output.as_deref(), back.autoplay, back.lyric_size, back.tune), (true, Some("Headphones"), false, 1.2, s.tune));
         s.reset();

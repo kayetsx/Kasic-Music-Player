@@ -9,7 +9,7 @@ use windows_sys::Win32::Globalization::{NormalizationKC, NormalizeString};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub at: Option<Duration>, pub text: String,
-    /// when each word is sung (from, to) and the byte of `text` it ends at; empty when the source only times lines
+    /// when each word is sung (from, to) and the byte of `text` it ends at; a guess when the source only times lines
     pub words: Vec<(Duration, Duration, usize)>,
 }
 
@@ -26,14 +26,8 @@ impl Line {
         (self.text.len(), self.text.len(), 1.0)
     }
 
-    /// The byte of the text that's sung at `when`; evenly over the line until `end` where words have no timing.
-    pub fn place(&self, when: Duration, end: Duration) -> usize {
-        if !self.words.is_empty() { let (from, to, part) = self.sung(when); return from + ((to - from) as f32 * part) as usize }
-        let start = self.at.unwrap_or_default();
-        // singers don't stretch a short line over a long rest
-        let long = end.saturating_sub(start).min(Duration::from_millis(350) * self.text.chars().count() as u32).max(Duration::from_millis(1));
-        (self.text.len() as f32 * when.saturating_sub(start).div_duration_f32(long).min(1.0)) as usize
-    }
+    /// The byte of the text that's sung at `when`.
+    pub fn place(&self, when: Duration) -> usize { let (from, to, part) = self.sung(when); from + ((to - from) as f32 * part) as usize }
 
     /// This line in other letters, each word sung while its original is. `marks`: ends in this text, and in the new one.
     pub fn respelled(&self, text: &str, marks: &[(usize, usize)]) -> Line {
@@ -66,13 +60,30 @@ impl Lyrics {
     pub fn synced(&self) -> bool { self.lines.first().is_some_and(|l| l.at.is_some()) }
 }
 
+/// Where a source only times lines, their letters fill in evenly, at the pace of this song.
+fn guess_words(lines: &mut [Line], length: Duration) {
+    let starts: Vec<_> = lines.iter().filter_map(|l| l.at).chain([length]).collect();
+    if starts.len() != lines.len() + 1 { return }
+    let letters = |l: &Line| l.text.chars().filter(|c| !c.is_whitespace()).count() as u32;
+    // singers breathe before the next line
+    let gap = |i: usize| starts[i + 1].saturating_sub(starts[i]).mul_f32(0.9);
+    let mut paces: Vec<_> = lines.iter().enumerate().filter(|(_, l)| letters(l) > 0).map(|(i, l)| gap(i) / letters(l)).collect();
+    paces.sort();
+    let Some(usual) = paces.get(paces.len() / 2) else { return };
+    for (i, l) in lines.iter_mut().enumerate().filter(|(_, l)| l.words.is_empty() && letters(l) > 0) {
+        // a line before a long rest isn't stretched over it
+        let each = (gap(i) / letters(l)).min(usual.mul_f32(1.3));
+        l.words = l.text.char_indices().filter(|(_, c)| !c.is_whitespace()).zip(0..).map(|((at, c), n)| (starts[i] + each * n, starts[i] + each * (n + 1), at + c.len_utf8())).collect();
+    }
+}
+
 pub fn fetch(song: &Song, length: Duration) -> Option<Lyrics> {
     let mut words = None;
     let tries: [&dyn Fn() -> Option<Lyrics>; 3] = [&|| unison(song, length), &|| lrclib(song, length), &|| youtube(song)];
     for t in tries {
         let Some(mut l) = t().filter(|l| !l.lines.is_empty()) else { continue };
         for line in &mut l.lines { line.text = real_kanji(&line.text) }
-        if l.synced() { return Some(l) }
+        if l.synced() { guess_words(&mut l.lines, length); return Some(l) }
         words = words.or(Some(l)); // keep looking for timed lyrics, but remember the words
     }
     words
@@ -264,9 +275,17 @@ mod tests {
     #[test] fn chords_find_their_word() {
         let secs = Duration::from_secs;
         let l = Line { at: Some(secs(1)), text: "abcd efgh".into(), words: vec![(secs(1), secs(3), 4), (secs(5), secs(6), 9)] };
-        assert_eq!([1, 2, 4, 9].map(|s| l.place(secs(s), secs(9))), [0, 2, 4, 9]);
-        let l = Line { words: vec![], ..l };
-        assert_eq!([0, 1, 9].map(|s| l.place(secs(s), secs(3))), [0, 0, 9]);
+        assert_eq!([1, 2, 4, 9].map(|s| l.place(secs(s))), [0, 2, 4, 9]);
+    }
+    #[test] fn lines_without_word_timing_fill_in_too() {
+        let secs = Duration::from_secs;
+        let mut lines = parse_lrc("[00:00.00] ab cd\n[00:10.00] 君が好\n[00:20.00]\n[00:30.00] abcd");
+        guess_words(&mut lines, secs(100));
+        // evenly, done just before the next line; spaces take no time
+        assert_eq!([0, 9, 10].map(|s| lines[0].place(secs(s))), [0, 5, 5]);
+        assert_eq!((lines[1].words[0].2, lines[1].place(secs(19)), lines[2].words.len()), (3, 9, 0));
+        // the last line isn't stretched over the 70 s after it
+        assert_eq!((lines[3].place(secs(31)) < 4, lines[3].place(secs(46))), (true, 4));
     }
     #[test] fn radicals_become_kanji() { assert_eq!(real_kanji("会った\u{2f47}から\u{2f3c}x"), "会った日から心x") }
     #[test] fn translations_stay_with_their_lines() {

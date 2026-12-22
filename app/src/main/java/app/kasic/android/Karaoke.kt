@@ -61,14 +61,15 @@ object Karaoke {
     /** What the player sends to the speaker now, and where in it: set by [SongRenderer]. */
     @Volatile var playing: String? = null
     @Volatile var moment = 0L
+    @Volatile var seconds = 0.0
     @Volatile private var wanted = 0
 
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val dir get() = File(Solver.app.filesDir, "karaoke").apply { mkdirs() }
-    private val model get() = File(dir, "kara2.onnx")
-    private const val URL = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR_MDXNET_KARA_2.onnx"
-    private const val SUM = "bf32e15105a09c0f7dddd2b67346146334d6f3ecb399ed7638eba2ab07cbf5f4"
-    private const val BYTES = 52_786_726L
+    private val model get() = File(dir, "9662.onnx")
+    private const val URL = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR_MDXNET_3_9662.onnx"
+    private const val SUM = "e02220e80d8253f4c2209f8924298b2b686bbdf2868b788ff5500fb9bd94aadc"
+    private const val BYTES = 29_704_436L
     val installed get() = model.exists()
 
     fun switch(to: Boolean, tell: (String) -> Unit) {
@@ -96,20 +97,34 @@ object Karaoke {
         val pcm = Pcm.of("https://www.youtube.com/watch?v=$id", current) ?: return
         val t = track?.takeIf { it.id == id } ?: open(cache, id, pcm.rate, pcm.length).also { track = it }
         val parts = t.done.length()
-        var slow = false
+        // how long a part takes to make, against how long it plays
+        var pace = 1.0; var last = -1
         while (current()) {
             val left = (0 until parts).filter { t.done[it] == 0 }
             show(if (left.isEmpty()) null else 100 * (parts - left.size) / parts)
             if (left.isEmpty()) { File(cache, "$id.done").createNewFile(); Thread.sleep(300); continue }
-            // a phone that can't keep up would always finish a part too late: then it's done from the start, for the next time
-            val now = (moment / KaraokeModel.PART).toInt()
-            val part = (if (slow) null else left.firstOrNull { it >= now }) ?: left.first()
+            val part = next(left, parts, (moment / KaraokeModel.PART).toInt(), pace, last)
+            if (!pcm.await(part * KaraokeModel.PART - KaraokeModel.EDGE, (part + 1) * KaraokeModel.PART + KaraokeModel.EDGE, current)) return
             val began = System.nanoTime()
             worker.make(model, pcm.file, t.file, part, wanted)
             if (!wanted()) return
-            slow = (System.nanoTime() - began) / 1e9 > KaraokeModel.PART.toDouble() / t.rate
+            val took = (System.nanoTime() - began) / 1e9 * t.rate / KaraokeModel.PART
+            pace = if (last < 0) took else (pace + took) / 2
+            last = part
             t.done[part] = 1
         }
+    }
+
+    /**
+     * Which of the parts that are [left] to make next, while part [now] plays. A phone slower than the music starts as far ahead as it must
+     * for the singer to stay away from there to the end; what's before that comes last, for the next time.
+     */
+    internal fun next(left: List<Int>, parts: Int, now: Int, pace: Double, last: Int): Int {
+        val soon = now + pace.toInt()
+        val from = maxOf(soon, kotlin.math.ceil(parts + 1 - (parts - now) / pace).toInt())
+        // no holes: goes on where it was, unless that's far from where it should be
+        if (last + 1 in maxOf(soon, from - 3)..from + 3 && last + 1 in left) return last + 1
+        return left.firstOrNull { it >= from } ?: left.first()
     }
 
     /** The song as far as it was made before. The last three songs stay ready. */
@@ -123,6 +138,7 @@ object Karaoke {
     }
 
     private fun install(wanted: () -> Boolean) {
+        dir.listFiles()?.forEach { it.delete() } // half a download, or the model of the version before
         val new = File(dir, "new")
         val sum = MessageDigest.getInstance("SHA-256")
         val http = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).build()
@@ -168,7 +184,7 @@ object Karaoke {
 /** Runs the model in a process of its own: it takes hundreds of MB, and a phone short of memory then ends this and not the music. */
 class KaraokeService : Service() {
     private var model: KaraokeModel? = null
-    private val work = HandlerThread("karaoke", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+    private val work = HandlerThread("karaoke", Process.THREAD_PRIORITY_LESS_FAVORABLE).apply { start() }
     private val door by lazy {
         Messenger(Handler(work.looper) { m ->
             val trouble = runCatching { make(m.data, m.arg1) }.exceptionOrNull()?.let { android.util.Log.w("Kasic", "karaoke part", it); "Karaoke doesn't work on this phone" }
@@ -244,7 +260,7 @@ class SongRenderer(context: Context, codecs: MediaCodecAdapter.Factory, selector
     private fun without(buffer: ByteBuffer, us: Long, format: Format): ByteBuffer {
         val id = songs[outputStreamOffsetUs] ?: return buffer
         val at = (us - outputStreamOffsetUs) * format.sampleRate / 1_000_000
-        Karaoke.playing = id; Karaoke.moment = at
+        Karaoke.playing = id; Karaoke.moment = at; Karaoke.seconds = at.toDouble() / format.sampleRate
         val track = Karaoke.track?.takeIf { it.id == id && it.rate == format.sampleRate && format.channelCount == 2 }
         if (track == null || (!Karaoke.on && fader.gone == 0f)) { fader.gone = 0f; return buffer }
         return fader.mix(buffer, at, track, Karaoke.on)

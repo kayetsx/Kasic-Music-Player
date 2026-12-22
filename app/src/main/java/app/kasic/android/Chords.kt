@@ -34,6 +34,9 @@ object Chords {
     /** From [ms] on; null where no chord stands out. */
     data class At(val ms: Long, val chord: Int?)
 
+    /** The same chord, [key] half tones up or down. */
+    fun moved(c: Int, key: Int) = c / 12 * 12 + (c % 12 + key).mod(12)
+
     private val NOTES = listOf("C", "C\u266F", "D", "E\u266D", "E", "F", "F\u266F", "G", "A\u266D", "A", "B\u266D", "B")
     fun name(c: Int) = NOTES[c % 12] + if (c >= 12) "m" else ""
 
@@ -57,12 +60,14 @@ object Chords {
         }
     }
 
-    /** Blocks for some seconds. */
-    fun listen(song: Pcm): List<At> {
+    /** The chords from moment [start] to [end]. Blocks for a second or two. */
+    fun listen(song: Pcm, start: Int = 0, end: Int = song.length): List<At> {
         // nothing above 2 kHz is needed: a quarter of the samples is enough
         val less = (song.rate / 11025).coerceAtLeast(1)
-        val low = FloatArray(song.length / less) { i -> var sum = 0; for (k in 0 until less * 2) sum += song.sound.getShort((i * less * 2 + k) * 2); sum / (less * 2 * 32768f) }
-        return find(low, song.rate.toFloat() / less)
+        val low = FloatArray((end.coerceAtMost(song.length) - start) / less) { i -> var sum = 0; for (k in 0 until less * 2) sum += song.sound.getShort(((start + i * less) * 2 + k) * 2); sum / (less * 2 * 32768f) }
+        return find(low, song.rate.toFloat() / less).map { it.copy(ms = it.ms + start * 1000L / song.rate) } +
+            // what comes after isn't known yet
+            if (end < song.length) listOf(At(end * 1000L / song.rate, null)) else emptyList()
     }
 
     private const val WINDOW = 4096

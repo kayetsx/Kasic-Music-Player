@@ -158,7 +158,7 @@ impl App {
         self.player.tune.set(self.saved.tune);
         if !self.saved.tune.karaoke { return }
         if self.player.loaded() && self.player.whole().is_none() { self.tell("Karaoke works for songs up to 15 minutes") }
-        else if !karaoke::installed() { self.tell("Getting karaoke ready: a one-time download of 79 MB") }
+        else if !karaoke::installed() { self.tell("Getting karaoke ready: a one-time download of 42 MB") }
         let shared = self.player.tune.clone();
         self.work(move || Msg::Karaoke(karaoke::run(&shared)));
     }
@@ -231,6 +231,9 @@ impl App {
     /// Loads and plays the queue's current song.
     fn start(&mut self) {
         self.player.stop();
+        // a key is chosen for one song
+        self.saved.tune.key = 0;
+        self.player.tune.set(self.saved.tune);
         self.song_id = self.id();
         self.wanted.store(self.song_id, Relaxed);
         (self.romanizer, self.resume) = (None, None);
