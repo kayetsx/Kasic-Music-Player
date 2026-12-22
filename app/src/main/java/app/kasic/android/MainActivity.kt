@@ -47,6 +47,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -575,6 +576,18 @@ fun LyricsView(n: Now, c: MediaController) {
             val dragged by list.interactionSource.collectIsDraggedAsState()
             var lastDrag by remember { mutableLongStateOf(0L) }
             LaunchedEffect(dragged) { if (dragged) lastDrag = System.currentTimeMillis() }
+            // under each line: Latin letters, then the phone's language
+            val context = LocalContext.current
+            val (latin, latinBusy) = extra(l, ExtraLines.romanize, "These lyrics are in Latin letters already") { Extras.latin(it) }
+            val (meaning, meaningBusy) = extra(l, ExtraLines.translate, "These lyrics are in your language already") { withContext(Dispatchers.IO) { Extras.meaning(it) } }
+            Column(Modifier.fillMaxSize()) {
+            Row(Modifier.padding(top = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LineSwitch("Romanize", ExtraLines.romanize, latinBusy) { ExtraLines.romanize = it }
+                LineSwitch("Translate", ExtraLines.translate, meaningBusy) {
+                    ExtraLines.translate = it
+                    if (it) android.widget.Toast.makeText(context, "The lyrics are sent to Unison and Google Translate", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
             LaunchedEffect(current) {
                 if (current < 0 || System.currentTimeMillis() - lastDrag < 3000) return@LaunchedEffect
                 list.animateScrollToItem(current, -list.layoutInfo.viewportSize.height / 4)
@@ -598,13 +611,15 @@ fun LyricsView(n: Now, c: MediaController) {
                     val scale by animateFloatAsState(if (on) 1f else 0.9f, tween(350, easing = FastOutSlowInEasing), label = "lineScale")
                     val interlude = line.text.isBlank() && i == current && l.synced
                     val breathe = if (interlude) rememberInfiniteTransition(label = "breath").animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "b").value else 1f
-                    Text(
-                        line.text.ifBlank { "\u2022 \u2022 \u2022" },
+                    Column(
                         Modifier.fillMaxWidth().clickable(enabled = l.synced) { c.seekTo(line.ms) }.padding(vertical = 8.dp)
                             .graphicsLayer { scaleX = scale; scaleY = scale; alpha = breathe; transformOrigin = TransformOrigin(0f, 0.5f) },
-                        style = Display.copy(fontSize = 26.sp, lineHeight = 32.sp),
-                        color = color,
-                    )
+                    ) {
+                        Text(line.text.ifBlank { "\u2022 \u2022 \u2022" }, style = Display.copy(fontSize = 26.sp, lineHeight = 32.sp), color = color)
+                        listOf(latin, meaning).forEach { lines ->
+                            lines?.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { Text(it, Modifier.padding(top = 3.dp), style = MaterialTheme.typography.bodyLarge, color = color) }
+                        }
+                    }
                 }
                 item {
                     Column(Modifier.padding(top = 10.dp)) {
@@ -615,8 +630,34 @@ fun LyricsView(n: Now, c: MediaController) {
                     }
                 }
             }
+            }
         }
     }
+}
+
+/** What [make] adds to each line of [l] while [on], null until it's there, and whether it's being made. Says so when there's nothing to add to a song it was just switched on for. */
+@Composable
+private fun extra(l: SongLyrics, on: Boolean, nothing: String, make: suspend (List<String>) -> List<String>): Pair<List<String>?, Boolean> {
+    val context = LocalContext.current
+    var lines by remember(l) { mutableStateOf<List<String>?>(null) }
+    var busy by remember(l) { mutableStateOf(false) }
+    val before = remember(l) { on } // on already when the song came
+    LaunchedEffect(l, on) {
+        if (!on || lines != null) return@LaunchedEffect
+        val tell = { text: String -> android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show() }
+        busy = true
+        try {
+            lines = make(l.lines.map { it.text })
+            if (!before && lines!!.all { it.isEmpty() }) tell(nothing)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { tell(e.message ?: "That didn't work") } finally { busy = false }
+    }
+    return lines.takeIf { on } to busy
+}
+
+@Composable
+private fun LineSwitch(label: String, on: Boolean, busy: Boolean, set: (Boolean) -> Unit) {
+    Text(if (busy) "$label\u2026" else label, Modifier.clip(CircleShape).background(if (on) Paper else Panel).toggleable(on, role = Role.Switch, onValueChange = set).padding(horizontal = 14.dp, vertical = 8.dp),
+        color = if (on) Bg else Paper, fontWeight = FontWeight.Bold, fontSize = 13.sp)
 }
 
 @Composable
@@ -708,7 +749,9 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
 
 /** What this version brings, shown once after an update. Rewrite for every release. */
 private val NEWS = listOf(
-    "Bug fixes" to "Fix some bugs.",
+    "Romanize" to "Lyrics in Latin letters under each line. Made on your phone, also without internet.",
+    "Translate" to "Lyrics in your phone's language under each line.",
+    "Bug fixes" to "Listen together, lyrics and more.",
 )
 
 /** This version's name if the app was updated (not freshly installed) since it last opened, else null. Remembers that it asked. */

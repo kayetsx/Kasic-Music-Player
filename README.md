@@ -22,7 +22,8 @@ This is the Android app. What the Windows app does, and how to build it, is in [
 
 - **Search** songs, artists, albums and playlists, with filters, suggestions and recent searches
 - **Explore** new releases, charts, moods and genres
-- **Synced lyrics** that follow the song line by line (BetterLyrics, LRCLIB)
+- **Synced lyrics** that follow the song line by line (Unison, LRCLIB, YouTube Music)
+- **Romanize and Translate**: a line in Latin letters, made on the phone, and one in your phone's language under each lyric line
 - **Downloads** for offline listening, with live progress, started again if Android closes the app
 - **Listen together**: share an invite link and play the same song at the same moment on several phones. The host chooses who gets in (or lets anyone with the link in), and guests can add songs to the host's queue
 - **Up next** queue: drag to reorder, remove songs, radio keeps it going
@@ -41,7 +42,7 @@ This is the Android app. What the Windows app does, and how to build it, is in [
 From a computer, with USB debugging on:
 
 ```sh
-adb install -r kasic-0.3.apk
+adb install -r kasic-0.4.apk
 ```
 
 ## Build
@@ -69,7 +70,7 @@ Kasic for Windows, written in Rust, is in [`desktop/`](desktop/README.md).
 | Signature challenge, solved with yt-dlp's EJS solver in Android's JavaScript sandbox | `Solver.kt`, `assets/ejs` |
 | Playback, notification and stream cache (Media3 ExoPlayer) | `PlaybackService.kt` |
 | Downloads and sleep timer | `Downloads.kt` |
-| Lyrics | `Lyrics.kt` |
+| Lyrics | `Lyrics.kt`, `Extras.kt` (Latin letters and translations) |
 | Listen together: the app side, and the small WebSocket relay that passes play state between phones (no audio goes through it) | `Session.kt`, `relay/` |
 | Update notice (reads `version.json` on the website) | `MainActivity.kt` |
 | Screens (Jetpack Compose) | `MainActivity.kt`, `Screens.kt` |

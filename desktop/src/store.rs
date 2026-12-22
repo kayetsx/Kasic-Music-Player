@@ -1,5 +1,5 @@
 //! What Kasic keeps on this PC, in %LOCALAPPDATA%\Kasic: settings, likes, downloads, and the sign-in, encrypted by Windows for this user.
-use crate::yt::Song;
+use crate::{tune::{MOST, Tune}, yt::Song};
 use serde_json::{Value, json};
 use std::{collections::{HashSet, VecDeque}, fs, io::Write, path::PathBuf, ptr, time::Duration};
 use windows_sys::Win32::{Foundation::LocalFree, Globalization::GetUserDefaultLocaleName, Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData}};
@@ -31,6 +31,16 @@ pub struct Saved {
     pub approve: bool,
     pub romanize: bool,
     pub translate: bool,
+    /// 1 is as designed
+    pub lyric_size: f32,
+    pub lyric_blur: bool,
+    /// similar songs follow the queue
+    pub autoplay: bool,
+    /// leave explicit songs out
+    pub clean: bool,
+    /// the sound output's name; None goes with Windows
+    pub output: Option<String>,
+    pub tune: Tune,
     pub likes: HashSet<String>,
     /// oldest first, with their lengths
     pub downloads: Vec<(Song, Duration)>,
@@ -55,6 +65,12 @@ impl Saved {
             approve: v["approve"].as_bool().unwrap_or(true),
             romanize: v["romanize"] == true,
             translate: v["translate"] == true,
+            lyric_size: (v["lyric_size"].as_f64().unwrap_or(1.0) as f32).clamp(0.6, 1.4),
+            lyric_blur: v["lyric_blur"] != false,
+            autoplay: v["autoplay"] != false,
+            clean: v["clean"] == true,
+            output: v["output"].as_str().map(Into::into),
+            tune: Tune { bands: std::array::from_fn(|i| (v["bands"][i].as_f64().unwrap_or(0.0) as f32).clamp(-MOST, MOST)), mono: v["mono"] == true },
             likes: list("likes").filter_map(|i| Some(i.as_str()?.to_string())).collect(),
             downloads: list("downloads").filter_map(|d| Some((song(d)?, Duration::from_secs(d["seconds"].as_u64()?)))).collect(),
             getting: list("getting").filter_map(song).collect(),
@@ -63,9 +79,16 @@ impl Saved {
 
     fn json(&self) -> Value {
         let song = |s: &Song| json!({"id": s.id, "title": s.title, "artist": s.artist, "thumb": s.thumb});
-        json!({"theme": self.theme, "volume": self.volume, "name": self.name, "approve": self.approve, "romanize": self.romanize, "translate": self.translate, "likes": self.likes,
+        json!({"theme": self.theme, "volume": self.volume, "name": self.name, "approve": self.approve, "romanize": self.romanize, "translate": self.translate,
+            "lyric_size": self.lyric_size, "lyric_blur": self.lyric_blur, "autoplay": self.autoplay, "clean": self.clean, "output": self.output, "bands": self.tune.bands, "mono": self.tune.mono, "likes": self.likes,
             "downloads": self.downloads.iter().map(|(s, d)| { let mut o = song(s); o["seconds"] = d.as_secs().into(); o }).collect::<Vec<_>>(),
             "getting": self.getting.iter().map(song).collect::<Vec<_>>()})
+    }
+
+    /// Every choice as it came. What the listener made or saved stays.
+    pub fn reset(&mut self) {
+        let old = std::mem::replace(self, Self::from(&Value::Null));
+        (self.name, self.likes, self.downloads, self.getting) = (old.name, old.likes, old.downloads, old.getting);
     }
 
     pub fn save(&self) -> Result<(), String> { write("settings.json", self.json().to_string().as_bytes()).map_err(|e| format!("Kasic couldn't save its settings: {e}")) }
@@ -78,6 +101,7 @@ fn safe(id: &str) -> bool { id.len() == 11 && id.bytes().all(|b| b.is_ascii_alph
 fn song_file(id: &str) -> Option<PathBuf> { safe(id).then(|| PathBuf::from("downloads").join(format!("{id}.audio"))) }
 pub fn read_song(id: &str) -> Option<Vec<u8>> { fs::read(dir().join(song_file(id)?)).ok() }
 pub fn delete_song(id: &str) { if let Some(f) = song_file(id) { let _ = fs::remove_file(dir().join(f)); } }
+pub fn downloads_size() -> u64 { fs::read_dir(dir().join("downloads")).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum() }
 pub fn write_song(id: &str, data: &[u8]) -> Result<(), String> {
     let file = song_file(id).ok_or("This song can't be saved.")?;
     write(file.to_str().unwrap(), data).map_err(|e| format!("Couldn't save the song: {e}"))
@@ -86,6 +110,8 @@ pub fn write_song(id: &str, data: &[u8]) -> Result<(), String> {
 /// shortcut: never cleaned up, a few KB a song; drop the oldest if the folder ever gets big
 pub fn read_extra(key: &str) -> Option<Vec<String>> { serde_json::from_slice(&fs::read(dir().join("lyrics").join(key)).ok()?).ok() }
 pub fn write_extra(key: &str, lines: &[String]) { let _ = write(&format!("lyrics/{key}"), json!(lines).to_string().as_bytes()); }
+
+pub fn clear_extras() { let _ = fs::remove_dir_all(dir().join("lyrics")); }
 
 pub fn save_account(cookies: &str) {
     if cookies.is_empty() { let _ = fs::remove_file(dir().join("account")); return }
@@ -130,6 +156,12 @@ mod tests {
         assert_eq!((back.theme, back.volume, back.approve, back.translate, back.likes.len()), (1, 0.5, false, true, 1));
         assert_eq!(back.downloads, vec![song("abcdefghi-_")]); // a name that isn't a YouTube id never becomes a path
         assert_eq!(back.getting, [song("12345678901").0]);
+        let mut s = Saved { clean: true, output: Some("Headphones".into()), autoplay: false, lyric_size: 1.2, tune: Tune { bands: [3.0; 10], mono: true }, name: "Me".into(), ..back };
+        let back = Saved::from(&s.json());
+        assert_eq!((back.clean, back.output.as_deref(), back.autoplay, back.lyric_size, back.tune), (true, Some("Headphones"), false, 1.2, s.tune));
+        s.reset();
+        assert!(!s.clean && s.autoplay && s.lyric_blur && s.output.is_none() && s.tune == Tune::default());
+        assert_eq!((s.name.as_str(), s.likes.len(), s.downloads.len(), s.getting.len()), ("Me", 1, 1, 1));
         assert!(Saved::from(&Value::Null).approve && song_file("..\\account").is_none());
     }
     #[test] fn sign_in_is_encrypted() {

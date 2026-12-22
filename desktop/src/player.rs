@@ -1,6 +1,6 @@
 //! Plays one song, from memory or while it loads. rodio does the decoding and the sound output.
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source, cpal::ErrorKind};
-use crate::stream::Pieces;
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source, cpal::{self, ErrorKind, traits::{DeviceTrait, HostTrait}}};
+use crate::{stream::Pieces, tune::{Shared, Tuned}};
 use std::{io::Cursor, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, thread, time::Duration};
 
 #[derive(Clone)]
@@ -22,6 +22,9 @@ pub struct Player {
     /// why a long song can't go on
     trouble: Arc<Mutex<Option<String>>>,
     volume: f32,
+    /// the output to play on, by name; None goes with Windows
+    output: Option<String>,
+    pub tune: Arc<Shared>,
 }
 
 impl Drop for Player { fn drop(&mut self) { self.halt() } }
@@ -31,6 +34,10 @@ pub fn decode(song: Arc<[u8]>) -> Result<impl Source + Send + 'static, String> {
     let hint = if song.get(4..8) == Some(b"ftyp") { "mp4" } else { "aac" };
     Decoder::builder().with_data(Cursor::new(song)).with_byte_len(len).with_seekable(true).with_hint(hint).build().map_err(|_| "Kasic can't read this song's audio.".into())
 }
+
+fn name(device: &cpal::Device) -> Option<String> { Some(device.description().ok()?.name().to_string()) }
+/// The sound outputs Windows has now.
+pub fn outputs() -> Vec<String> { cpal::default_host().output_devices().into_iter().flatten().filter_map(|d| name(&d)).collect() }
 
 impl Player {
     pub fn load(&mut self, song: Sound, at: Duration, playing: bool) -> Result<(), String> {
@@ -43,7 +50,10 @@ impl Player {
         if self.lost.swap(false, Relaxed) { self.out = None }
         if self.out.is_none() {
             let lost = self.lost.clone();
-            let mut out = DeviceSinkBuilder::from_default_device()
+            let mut out = match self.output.as_ref().and_then(|want| cpal::default_host().output_devices().ok()?.find(|d| name(d).as_ref() == Some(want))) {
+                Some(device) => DeviceSinkBuilder::from_device(device),
+                None => DeviceSinkBuilder::from_default_device(),
+            }
                 .and_then(|b| b.with_error_callback(move |e| if matches!(e.kind(), ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated) { lost.store(true, Relaxed) }).open_sink_or_fallback())
                 .map_err(|_| "Windows has no sound output to play on.")?;
             out.log_on_drop(false);
@@ -55,13 +65,13 @@ impl Player {
         let now = Arc::new(now);
         self.now = Some(now.clone());
         match self.song.clone().ok_or("Nothing is loaded.")? {
-            Sound::Whole(data) => { now.append(decode(data)?); if !at.is_zero() { self.seek(at) } }
+            Sound::Whole(data) => { now.append(Tuned::new(decode(data)?, self.tune.clone())); if !at.is_zero() { self.seek(at) } }
             Sound::Long(pieces) => {
                 self.from = at;
                 self.waiting.store(true, Relaxed);
-                let (waiting, stop, trouble) = (self.waiting.clone(), self.stop.clone(), self.trouble.clone());
+                let (waiting, stop, trouble, tune) = (self.waiting.clone(), self.stop.clone(), self.trouble.clone(), self.tune.clone());
                 thread::spawn(move || match pieces.open(at, stop, trouble.clone()) {
-                    Ok(sound) => { now.append(sound); waiting.store(false, Relaxed) }
+                    Ok(sound) => { now.append(Tuned::new(sound, tune)); waiting.store(false, Relaxed) }
                     // still `waiting`, so the song doesn't count as finished before recover() tells
                     Err(e) => *trouble.lock().unwrap() = Some(e),
                 });
@@ -83,6 +93,16 @@ impl Player {
         if let Some(e) = trouble { let at = self.position(); self.stop(); self.from = at; return Err(e) }
         if !self.lost.load(Relaxed) || self.now.is_none() { return Ok(()) }
         let (at, playing) = (self.position(), self.playing());
+        self.begin(at, playing)
+    }
+
+    /// Goes on, on another output.
+    pub fn set_output(&mut self, output: Option<String>) -> Result<(), String> {
+        if self.output == output { return Ok(()) }
+        self.output = output;
+        let (at, playing, over) = (self.position(), self.playing(), self.finished());
+        if self.now.is_none() || over { self.lost.store(self.out.is_some(), Relaxed); return Ok(()) }
+        self.out = None;
         self.begin(at, playing)
     }
 

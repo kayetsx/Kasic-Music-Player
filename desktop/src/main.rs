@@ -9,6 +9,7 @@ mod session;
 mod signin;
 mod store;
 mod stream;
+mod tune;
 mod ui;
 mod yt;
 
@@ -24,7 +25,7 @@ const EXPLORE: &str = "FEmusic_explore";
 /// What background work sends back. The number says what it was for: answers to something the listener has left are dropped.
 enum Msg {
     Page(u64, Res<Page>), Audio(u64, Res<(player::Sound, Duration)>), Radio(u64, Res<Vec<Song>>), Lyrics(u64, Option<Lyrics>),
-    Extra(u64, lyrics::Extra, Res<Vec<lyrics::Line>>), Liked(u64, Option<bool>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Key(souvlaki::MediaControlEvent),
+    Extra(u64, lyrics::Extra, Res<Vec<lyrics::Line>>), Liked(u64, Option<bool>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Outputs(Vec<String>), Key(souvlaki::MediaControlEvent),
 }
 
 /// What a click asks for.
@@ -102,6 +103,7 @@ struct App {
     muted: Option<f32>,
     /// play the same song again when it ends
     repeat: bool,
+    settings: ui::settings::Settings,
     /// where the seek handle is while it's being dragged
     drag: Option<f32>,
 }
@@ -112,7 +114,7 @@ impl App {
         let mut app = App::empty(&cc.egui_ctx, store::Saved::load());
         // left from an earlier sign-in; Windows keeps it locked until Kasic closes
         let _ = std::fs::remove_dir_all(store::dir().join("webview"));
-        app.player.set_volume(app.saved.volume);
+        app.apply_sound();
         let (tx, ctx) = (app.tx.clone(), app.ctx.clone());
         app.media = media::Media::new(cc, move |e| { let _ = tx.send(Msg::Key(e)); ctx.request_repaint() });
         app.ask_name();
@@ -121,12 +123,29 @@ impl App {
         app
     }
 
+    fn apply_sound(&mut self) {
+        self.player.set_volume(self.saved.volume);
+        self.player.tune.set(self.saved.tune);
+        self.error = self.player.set_output(self.saved.output.clone()).err();
+    }
+
+    /// Asking Windows can take a moment.
+    fn ask_outputs(&self) { self.work(|| Msg::Outputs(player::outputs())) }
+
+    fn remove_downloads(&mut self) {
+        for (s, _) in self.saved.downloads.drain(..) { store::delete_song(&s.id) }
+        self.saved.getting.clear();
+        self.keep();
+        self.list_downloads();
+        self.tell("All downloads removed");
+    }
+
     fn empty(ctx: &egui::Context, saved: store::Saved) -> Self {
         let (tx, rx) = mpsc::channel();
         App {
             ctx: ctx.clone(), tx, rx, art: art::Art::new(ctx), player: Default::default(), views: vec![], ahead: vec![], query: String::new(),
             queue: vec![], at: 0, ids: 0, song_id: 0, queue_id: 0, length: Duration::ZERO, loading: false, error: None,
-            lyrics: None, lyric_line: None, side: None, muted: None, repeat: false, drag: None,
+            lyrics: None, lyric_line: None, side: None, muted: None, repeat: false, settings: Default::default(), drag: None,
             saved, unsaved: None, extras: [None, None], extras_for: [0; 2], extra_pressed: false, downloading: false, romanizer: None, wanted: Default::default(), started: None, resume: None, resumed: None, hearted: 0, hold: false, session: Session::default(), media: None, host_now: None,
             invite: String::new(), web: None, signing_in: false, account: None, notice: None, light: None,
         }
@@ -196,7 +215,7 @@ impl App {
             None => Err(String::new()), // nobody hears it: the song is another one now
         }));
         // a guest's queue is the host's
-        if self.at + 1 == self.queue.len() && self.session.role != Some(Role::Guest) { self.more() }
+        if self.saved.autoplay && self.at + 1 == self.queue.len() && self.session.role != Some(Role::Guest) { self.more() }
     }
 
     /// Loads the song again, to go on where it stopped.
@@ -288,7 +307,7 @@ impl App {
 
     fn receive(&mut self, msg: Msg) {
         match msg {
-            Msg::Page(id, page) => if let Some(v) = self.views.iter_mut().find(|v| v.id == id) { v.page = Some(page) },
+            Msg::Page(id, page) => if let Some(v) = self.views.iter_mut().find(|v| v.id == id) { v.page = Some(if self.saved.clean { page.map(Page::clean) } else { page }) },
             Msg::Audio(id, song) if id == self.song_id => {
                 self.loading = false;
                 match song.and_then(|(data, length)| { self.length = length; let at = self.player.position(); self.player.load(data, at, self.resume != Some(false)) }) {
@@ -302,7 +321,7 @@ impl App {
                 }
             }
             Msg::Lyrics(id, found) if id == self.song_id => self.lyrics = Some(found),
-            Msg::Radio(id, Ok(songs)) if id == self.queue_id => self.queue.extend(yt::new_songs(&self.queue, songs)),
+            Msg::Radio(id, Ok(songs)) if id == self.queue_id && self.saved.autoplay => self.queue.extend(yt::new_songs(&self.queue, songs)),
             Msg::Extra(id, what, result) if id == self.song_id => { if matches!(what, lyrics::Extra::Latin) { self.romanizer = None } match result {
                 Err(e) => self.tell(e),
                 Ok(lines) => {
@@ -316,6 +335,8 @@ impl App {
             }
             Msg::Saved(song, result) => {
                 self.downloading = false;
+                // removed while it was on its way
+                if self.saved.getting.front().is_none_or(|s| s.id != song.id) { store::delete_song(&song.id); return self.download_next() }
                 match result {
                     // the rest waits for the next download or the next start
                     Err(e) if e == yt::OFFLINE => return self.tell("Downloads are waiting for the internet"),
@@ -329,6 +350,7 @@ impl App {
             }
             Msg::Name(name) => self.account = name.filter(|_| account::signed_in()),
             Msg::Notice(text) => self.tell(text),
+            Msg::Outputs(names) => self.settings.outputs = names,
             Msg::Key(e) => {
                 use souvlaki::MediaControlEvent::*;
                 match e {
@@ -415,6 +437,7 @@ impl eframe::App for App {
             match signin::SignIn::open(&*frame, ui::web_area(ui)) { Ok(w) => self.web = Some(w), Err(e) => self.tell(e) }
         }
         if self.web.as_ref().is_some_and(|w| w.done()) { self.web = None; self.ask_name(); self.fresh() }
+        if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Comma)) && self.web.is_none() { if self.settings.open { self.settings.open = false } else { self.open_settings() } }
         let typing = ui.ctx().memory(|m| m.focused().is_some());
         let key = ui.input_mut(|i| {
             if !typing && i.consume_key(Modifiers::NONE, Key::Space) { Some(Act::Toggle) }
@@ -468,6 +491,15 @@ mod tests {
         app.song_id = 8;
         app.receive(Msg::Liked(8, Some(true)));
         assert!(app.saved.likes.contains("a"));
+    }
+
+    #[test] fn a_removed_download_stays_away() {
+        let mut app = app();
+        app.saved.getting = vec![song("a"), song("b")].into();
+        app.downloading = true;
+        app.remove_downloads();
+        app.receive(Msg::Saved(song("a"), Ok(Duration::from_secs(1)))); // was on its way
+        assert!(app.saved.downloads.is_empty() && !app.downloading);
     }
 
     #[test] fn a_guests_pause_outlasts_the_song() {
@@ -549,6 +581,9 @@ mod tests {
         let found = crate::lyrics::fetch(&song, Duration::from_secs(202)).unwrap();
         assert!(found.lines.iter().any(|l| l.words.len() > 2) && found.credit.len() == 2, "{:?}", found.credit);
         assert!(yt::radio(SONG).unwrap().len() > 10);
+        let page = yt::open(&yt::Place::Search("eminem without me".into())).unwrap();
+        let count = |p: &yt::Page| p.shelves.iter().flat_map(|s| &s.items).filter(|i| i.explicit && i.song().is_some()).count();
+        assert!(count(&page) > 0 && count(&page.clone().clean()) == 0);
         assert!(!yt::open(&yt::Place::Browse(crate::HOME.into(), None)).unwrap().shelves.is_empty());
     }
 }

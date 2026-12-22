@@ -31,12 +31,15 @@ object Lyrics {
         )
         var plain: SongLyrics? = null
         for (t in tries) {
-            val l = runCatching { t() }.getOrNull() ?: continue
+            val l = runCatching { t() }.getOrNull()?.let { it.copy(lines = it.lines.map { line -> line.copy(text = realKanji(line.text)) }) } ?: continue
             if (l.synced) return l
             if (plain == null) plain = l // keep looking for timed lyrics, but remember the words
         }
         return plain
     }
+
+    /** Some lyrics are typed with radicals that only look like the kanji (U+2F47 for 日), which translators misread. */
+    internal fun realKanji(text: String) = text.replace(Regex("[\u2F00-\u2FD5]")) { java.text.Normalizer.normalize(it.value, java.text.Normalizer.Form.NFKC) }
 
     // --- Unison (unison.betterlyrics.org): asks every app to credit it ---
 

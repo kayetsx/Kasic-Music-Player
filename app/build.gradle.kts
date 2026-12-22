@@ -13,8 +13,8 @@ android {
         applicationId = "app.kasic.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3"
+        versionCode = 4
+        versionName = "0.4"
     }
     compileOptions {
         // NewPipeExtractor uses java.nio APIs older Android lacks
@@ -31,6 +31,14 @@ android {
     }
     buildTypes { release { signingConfig = signingConfigs.findByName("release") } }
 }
+
+// The romanizer page and its dictionary, shared with the desktop app. Renamed, because the build unpacks .gz files and the page wants them packed.
+val romanizer = tasks.register<Sync>("romanizer") {
+    from(rootProject.file("desktop/assets/romanizer")) { into("romanizer"); rename("(.*)\\.gz", "$1.bin") }
+    into(layout.buildDirectory.dir("romanizer"))
+}
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("romanizer"))
+tasks.named("preBuild") { dependsOn(romanizer) }
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")

@@ -1,4 +1,5 @@
 //! What the window shows. Drawing only reads; clicks come back as an [Act].
+pub mod settings;
 use crate::{Act, App, EXPLORE, HOME, Side, View, account, session, shuffle, yt::{Chip, Item, Kind, Page, Place, Shelf, Song}};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame, Galley, Key, Layout, Margin, Painter, Panel, Pos2, Popup, Rect, Response,
     RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui, UiBuilder, ViewportCommand, WidgetInfo, Role, pos2, epaint::text::VariationCoords, text::{CCursor, LayoutJob}, vec2};
@@ -180,14 +181,19 @@ mod sign {
     pub const LOGO: char = '\u{e017}';
     pub const DOWNLOAD: char = '\u{e018}';
     pub const PEOPLE: char = '\u{e019}';
-    pub const SUN: char = '\u{e01a}';
-    pub const MOON: char = '\u{e01b}';
     pub const LIBRARY: char = '\u{e01c}';
     pub const HEART: char = '\u{e01d}';
     pub const HEART_FILL: char = '\u{e01e}';
     pub const PERSON: char = '\u{e020}';
     pub const HISTORY: char = '\u{e021}';
-    pub const SCREEN: char = '\u{e022}';
+    pub const GEAR: char = '\u{e023}';
+    pub const PLAY_LINE: char = '\u{e024}';
+    pub const SLIDERS: char = '\u{e025}';
+    pub const SHIELD: char = '\u{e026}';
+    pub const KEYBOARD: char = '\u{e027}';
+    pub const WRENCH: char = '\u{e028}';
+    pub const INFO: char = '\u{e029}';
+    pub const CLOSE: char = '\u{e02a}';
 }
 
 fn draw(ui: &Ui, center: Pos2, sign: char, size: f32, color: Color32) {
@@ -221,7 +227,7 @@ fn time(d: f32) -> String {
 impl App {
     pub(crate) fn window(&mut self, ui: &mut Ui) -> Option<Act> {
         grip(ui, "top", 58.0); // under everything: the empty space around the search field
-        let act = if self.web.is_some() { self.sign_in_page(ui); None } else { self.content(ui) };
+        let act = if self.web.is_some() { self.sign_in_page(ui); None } else { let act = self.content(ui); act.or(self.settings_sheet(ui)) };
         if self.on_stage() { grip(ui, "over the lyrics", 32.0) }
         self.toast(ui);
         frame(ui);
@@ -270,8 +276,7 @@ impl App {
                     let r = nav(ui, self.account.as_deref().unwrap_or("Your account"), sign::PERSON, false);
                     Popup::menu(&r).show(|ui| if ui.button("Sign out").clicked() { act = Some(Act::SignOut) });
                 } else if nav(ui, "Sign in", sign::PERSON, false).clicked() { act = Some(Act::SignIn) }
-                let (name, sign) = [("Theme: auto", sign::SCREEN), ("Theme: light", sign::SUN), ("Theme: dark", sign::MOON)][self.saved.theme as usize];
-                if nav(ui, name, sign, false).on_hover_text("Auto follows Windows").clicked() { self.saved.theme = (self.saved.theme + 1) % 3; self.keep() }
+                if nav(ui, "Settings", sign::GEAR, false).clicked() { self.open_settings() }
             });
         });
         let side = |id: &'static str| // below the window's own buttons
@@ -601,7 +606,7 @@ impl App {
         let near = if pace(1.0) == 0.0 { 1.0 } else { egui::emath::easing::cubic_out((age / 0.25).min((STAY - age) / 0.25).clamp(0.0, 1.0)) };
         if near < 1.0 { ui.ctx().request_repaint() } else { ui.ctx().request_repaint_after(Duration::from_secs_f32((STAY - 0.25 - age).max(0.01))) }
         let all = ui.max_rect();
-        let mut painter = ui.painter().clone();
+        let mut painter = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("toast"))); // over the settings too
         painter.multiply_opacity(near);
         let galley = one_line(ui, text, body(14.0), ink(), all.width() - 80.0);
         let rect = Rect::from_center_size(pos2(all.center().x, all.bottom() - 112.0 + 10.0 * (1.0 - near)), galley.size() + vec2(32.0, 18.0));
@@ -681,11 +686,11 @@ impl App {
             let (timed, at) = (found.synced(), self.player.position());
             let now = found.lines.iter().rposition(|l| l.at.is_some_and(|t| t <= at));
             let extras = [(self.saved.romanize, &self.extras[0]), (self.saved.translate, &self.extras[1])].map(|(on, e)| e.as_ref().filter(|_| on));
-            let shape = (all.size(), extras.map(|e| e.is_some()));
+            let shape = (all.size() * self.saved.lyric_size, extras.map(|e| e.is_some()));
             // a new size moves every line, so find the current one again
             let resized = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(ui.scope_id().with("size"), shape), shape) != shape);
             let moved = now != self.lyric_line || resized;
-            let size = (all.height() * 0.04).clamp(20.0, 38.0) * if timed { 1.0 } else { 0.75 };
+            let size = (all.height() * 0.04).clamp(20.0, 38.0) * if timed { 1.0 } else { 0.75 } * self.saved.lyric_size;
             // sharp while the mouse is over them, to read back and click
             let reading = ui.rect_contains_pointer(words);
             ui.spacing_mut().scroll.fade.strength = 0.0;
@@ -710,7 +715,7 @@ impl App {
 
                     let past = now.map_or(0, |n| n.saturating_sub(i));
                     let light = if !timed { 235.0 } else if r.hovered() { 200.0 } else if past > 0 && !reading { [55.0, 40.0, 28.0][past.min(3) - 1] } else { 75.0 };
-                    let blur = if past > 0 && !reading { size * [0.05, 0.075, 0.1][past.min(3) - 1] } else { 0.0 };
+                    let blur = if past > 0 && !reading && self.saved.lyric_blur { size * [0.05, 0.075, 0.1][past.min(3) - 1] } else { 0.0 };
                     let glide = |what: &str, to: f32| ui.ctx().animate_value_with_time(ui.scope_id().with((what, i)), to, 0.4);
                     // 1 while the line is sung, fading away after
                     let (light, blur, lit) = (glide("light", light), glide("blur", blur), glide("lit", if now == Some(i) { 1.0 } else { 0.0 }));

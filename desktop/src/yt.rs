@@ -24,6 +24,7 @@ pub struct Item {
     pub browse: Option<(String, Option<String>)>, pub round: bool,
     /// as linked in the subtitle; None when nothing there links to an artist
     pub artist: Option<String>,
+    pub explicit: bool,
 }
 
 impl Item {
@@ -300,8 +301,20 @@ fn top_result(card: &Value) -> Option<Item> {
     if browse.is_none() && let Some((_, rest)) = subtitle.split_once(" • ") { subtitle = rest.into() }
     Some(Item {
         title: text(&card["title"]), subtitle, thumb: art_in(&card["thumbnail"]), video_id, artist: artist_of(&card["subtitle"]),
-        round: browse.as_ref().is_some_and(|b| b.0.starts_with("UC")), browse,
+        round: browse.as_ref().is_some_and(|b| b.0.starts_with("UC")), browse, explicit: explicit(card),
     })
+}
+
+/// Marked E. The badges are the item's own: its buttons and menu have icons too.
+fn explicit(o: &Value) -> bool { ["badges", "subtitleBadges"].iter().any(|k| collect_str(&o[*k], "iconType").contains(&"MUSIC_EXPLICIT_BADGE")) }
+
+impl Page {
+    /// Without the songs marked E. Albums and playlists stay: they may hold others.
+    pub fn clean(mut self) -> Self {
+        for s in &mut self.shelves { s.items.retain(|i| !i.explicit || i.browse.is_some()) }
+        self.shelves.retain(|s| !s.items.is_empty());
+        self
+    }
 }
 
 fn parse_page(reply: &Value) -> Page {
@@ -338,7 +351,7 @@ fn parse_item(key: &str, o: &Value) -> Option<Item> {
     let browse = target(&nav["browseEndpoint"]);
     let round = find(&nav["browseEndpoint"], "pageType").is_some_and(|t| t == "MUSIC_PAGE_TYPE_ARTIST");
     let thumb = art_in(&o["thumbnail"]).or_else(|| art_in(&o["thumbnailRenderer"]));
-    let item = match key {
+    let mut item = match key {
         "musicNavigationButtonRenderer" => Item { title: text(&o["buttonText"]), browse: target(&o["clickCommand"]["browseEndpoint"]), ..Default::default() },
         "musicResponsiveListItemRenderer" => {
             let cols: Vec<&Value> = o["flexColumns"].as_array()?.iter().map(|c| &c["musicResponsiveListItemFlexColumnRenderer"]["text"]).collect();
@@ -349,14 +362,15 @@ fn parse_item(key: &str, o: &Value) -> Option<Item> {
             Item {
                 title: texts.first()?.clone(), subtitle, thumb, browse, round,
                 video_id: string(&o["playlistItemData"]["videoId"]).or_else(|| string(&find(&o["flexColumns"], "watchEndpoint")?["videoId"])),
-                artist: cols.iter().skip(1).find_map(|c| artist_of(c)),
+                artist: cols.iter().skip(1).find_map(|c| artist_of(c)), ..Default::default()
             }
         }
         _ => Item {
             title: text(&o["title"]), subtitle: text(&o["subtitle"]), thumb, round, video_id: string(&nav["watchEndpoint"]["videoId"]),
-            browse: browse.or_else(|| Some((format!("VL{}", string(&nav["watchPlaylistEndpoint"]["playlistId"])?), None))), artist: artist_of(&o["subtitle"]),
+            browse: browse.or_else(|| Some((format!("VL{}", string(&nav["watchPlaylistEndpoint"]["playlistId"])?), None))), artist: artist_of(&o["subtitle"]), ..Default::default()
         },
     };
+    item.explicit = explicit(o);
     (!item.title.trim().is_empty() && (item.video_id.is_some() || item.browse.is_some())).then_some(item)
 }
 
@@ -469,6 +483,16 @@ mod tests {
         let s = page.shelves.iter().find(|s| s.title == "Canción").unwrap().items[0].song().unwrap();
         assert_eq!((s.id.as_str(), s.artist.as_str()), ("nOj6d-HOw2w", "Shakira"));
         assert!(page.shelves.iter().flat_map(|s| &s.items).any(|i| i.round && i.title == "Shakira"));
+    }
+
+    #[test] fn explicit_songs_can_go() {
+        let badge = json!([{"musicInlineBadgeRenderer": {"icon": {"iconType": "MUSIC_EXPLICIT_BADGE"}}}]);
+        let song = |id: &str, badges: Value| parse_item("musicResponsiveListItemRenderer", &json!({"badges": badges, "playlistItemData": {"videoId": id},
+            "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": id}]}}}]})).unwrap();
+        let shelf = |items| Shelf { title: String::new(), items, kind: Kind::List };
+        let page = Page { shelves: vec![shelf(vec![song("a", badge.clone()), song("b", Value::Null)]), shelf(vec![song("c", badge)])], ..Default::default() }.clean();
+        assert_eq!(page.shelves.len(), 1);
+        assert_eq!(songs(&page)[0].id, "b");
     }
 
     #[test] fn queue_takes_each_song_once() {
