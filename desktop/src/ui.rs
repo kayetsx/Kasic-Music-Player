@@ -577,7 +577,7 @@ impl App {
                         });
                     }
                     if !self.session.guests.is_empty() { heading(ui, &format!("Listening: {}", self.session.guests.len())) }
-                    for p in &self.session.guests {
+                    for p in self.session.guests.clone() {
                         ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if pill(ui, "Remove", false) { self.session.remove(p.id) }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(&p.name).truncate()));

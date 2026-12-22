@@ -21,6 +21,7 @@ re!(TOKEN, r"(?:^|[#/=])([A-Za-z0-9_-]{22})$");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Role { Host, Guest }
+#[derive(Clone)]
 pub struct Person { pub id: i64, pub name: String }
 
 /// What the host plays: `pos` seconds into song `index` at relay time `at` (ms).
@@ -105,7 +106,8 @@ impl Session {
     fn say(&self, v: Value) { if let Some(l) = &self.line { let _ = l.say.send(Some(v.to_string())); } }
     pub fn set_approve(&mut self, on: bool) { self.approve = on; self.say(json!({"t": "approve", "on": on})) }
     pub fn admit(&self, id: i64, ok: bool) { self.say(json!({"t": "admit", "id": id, "ok": ok})) }
-    pub fn remove(&self, id: i64) { self.say(json!({"t": "kick", "id": id})) }
+    /// The relay asks before letting anyone in from now on: so does this side, or coming back after a lost connection would undo it.
+    pub fn remove(&mut self, id: i64) { self.approve = true; self.say(json!({"t": "kick", "id": id})) }
     pub fn add(&self, song: &Song, next: bool) { self.say(json!({"t": "add", "next": next, "item": item(song)})) }
 
     /// Reads what came in, and reconnects when it's time. Call often.
@@ -274,6 +276,11 @@ fn connect(url: String, wake: impl Fn() + Send + 'static) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn removing_someone_closes_the_door() {
+        let mut s = Session { approve: false, ..Default::default() };
+        s.remove(1);
+        assert!(s.approve);
+    }
     const T: &str = "AbCdEfGhIjKlMnOpQrSt_-";
     #[test] fn invites() {
         for ok in [format!("{SITE}/join#{T}"), format!("kasic://join/{T}"), format!(" {T}\n")] { assert_eq!(invite(&ok).as_deref(), Some(T), "{ok}") }

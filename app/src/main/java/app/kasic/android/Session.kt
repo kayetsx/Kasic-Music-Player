@@ -153,7 +153,8 @@ object Session {
     }
 
     fun admit(p: Person, ok: Boolean) { ws?.send(JSONObject().put("t", "admit").put("id", p.id).put("ok", ok).toString()) }
-    fun remove(p: Person) { ws?.send(JSONObject().put("t", "kick").put("id", p.id).toString()) }
+    /** The relay asks before letting anyone in from now on: so does this phone, or coming back after a lost connection would undo it. */
+    fun remove(p: Person) { approve = true; ws?.send(JSONObject().put("t", "kick").put("id", p.id).toString()) }
 
     private fun reset() {
         main.removeCallbacks(reconnect); comeBack = null; tries = 0
