@@ -64,7 +64,16 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         })
-        session = MediaSession.Builder(this, player).build()
+        session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                if (controller.packageName == packageName || controller.isTrusted) return super.onConnect(session, controller)
+                // other apps (lock-screen widgets, watches): play, pause and skip, but they can't put their own links in the queue
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailablePlayerCommands(
+                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                        .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS).remove(Player.COMMAND_SET_MEDIA_ITEM).build(),
+                ).build()
+            }
+        }).build()
         main.post(tick)
     }
 
@@ -78,7 +87,7 @@ class PlaybackService : MediaSessionService() {
             Sleep.at?.let { if (System.currentTimeMillis() >= it) { p.pause(); Sleep.at = null } }
             Sleep.afterSong?.let { if (p.currentMediaItem?.mediaId != it) { p.pause(); Sleep.afterSong = null } }
             // on the last song of the queue, add its song radio so the music keeps going
-            val id = p.currentMediaItem?.mediaId?.toUri()?.getQueryParameter("v")
+            val id = p.currentMediaItem?.mediaId?.let { runCatching { it.toUri().getQueryParameter("v") }.getOrNull() }
             if (id != null && p.currentMediaItemIndex == p.mediaItemCount - 1 && p.repeatMode == Player.REPEAT_MODE_OFF && radioAsked.add(id)) {
                 thread {
                     val radio = runCatching { InnerTube.radio(id) }.getOrDefault(emptyList())

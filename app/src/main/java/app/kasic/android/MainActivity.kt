@@ -497,7 +497,7 @@ private fun PanelButton(icon: Int, label: String, on: Boolean, onClick: () -> Un
 fun LyricsView(n: Now, c: MediaController) {
     val title = n.meta.title?.toString() ?: ""
     val artist = n.meta.artist?.toString() ?: ""
-    val videoId = n.id?.toUri()?.getQueryParameter("v") ?: ""
+    val videoId = n.id?.let { runCatching { it.toUri().getQueryParameter("v") }.getOrNull() } ?: ""
     var lyrics by remember(n.id) { mutableStateOf<SongLyrics?>(null) }
     var loading by remember(n.id) { mutableStateOf(true) }
     LaunchedEffect(n.id, n.dur > 0) {
