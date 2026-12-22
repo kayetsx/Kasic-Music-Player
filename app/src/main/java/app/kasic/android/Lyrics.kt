@@ -1,0 +1,115 @@
+package app.kasic.android
+
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+/** One lyric line; [ms] is when it starts, or -1 when the lyrics have no timing. */
+data class LyricLine(val ms: Long, val text: String)
+
+data class SongLyrics(val lines: List<LyricLine>, val source: String) {
+    val synced get() = lines.firstOrNull()?.ms?.let { it >= 0 } == true
+}
+
+/**
+ * Lyrics from open sources any app may ask, best first:
+ * Unison (community, by video id), LRCLIB (by bare title, length within 3 s), then YouTube Music's own Lyrics tab.
+ */
+object Lyrics {
+    private val http = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
+    private const val AGENT = "Kasic/0.1"
+
+    fun fetch(videoId: String, title: String, artist: String, durationMs: Long): SongLyrics? {
+        val tries = listOf(
+            { unison(videoId, title, artist, durationMs) },
+            { lrclib(bareTitle(title), mainArtist(artist), durationMs) },
+            { youtube(videoId) },
+        )
+        var plain: SongLyrics? = null
+        for (t in tries) {
+            val l = runCatching { t() }.getOrNull() ?: continue
+            if (l.synced) return l
+            if (plain == null) plain = l // keep looking for timed lyrics, but remember the words
+        }
+        return plain
+    }
+
+    // --- Unison (unison.betterlyrics.org): asks every app to credit it ---
+
+    private fun unison(videoId: String, title: String, artist: String, durationMs: Long): SongLyrics? {
+        val url = "https://unison.betterlyrics.org/lyrics".toHttpUrl().newBuilder()
+            .addQueryParameter("v", videoId).addQueryParameter("song", title).addQueryParameter("artist", artist)
+            .addQueryParameter("duration", (durationMs / 1000).toString()).build()
+        val data = get(url.toString())?.let { JSONObject(it).optJSONObject("data") } ?: return null
+        val text = data.optString("lyrics").ifBlank { return null }
+        val lines = when (data.optString("format")) {
+            "ttml" -> parseTtml(text)
+            "lrc" -> parseLrc(text)
+            else -> text.lines().map { LyricLine(-1, it) }
+        }
+        return lines.takeIf { it.isNotEmpty() }?.let { SongLyrics(it, "Unison (unison.betterlyrics.org)") }
+    }
+
+    // --- LRCLIB (lrclib.net) ---
+
+    private fun lrclib(title: String, artist: String, durationMs: Long): SongLyrics? {
+        if (title.isBlank()) return null
+        val url = "https://lrclib.net/api/search".toHttpUrl().newBuilder()
+            .addQueryParameter("track_name", title)
+            .apply { if (artist.isNotBlank()) addQueryParameter("artist_name", artist) }.build()
+        val hits = get(url.toString())?.let(::JSONArray) ?: return null
+        val all = (0 until hits.length()).map { hits.getJSONObject(it) }
+        val hasSynced = { o: JSONObject -> o.optString("syncedLyrics").let { it.isNotBlank() && it != "null" } }
+        // names alone can match a cover or a remix, so prefer a hit as long as this song
+        val close = all.filter { durationMs <= 0 || abs(it.optDouble("duration", 0.0) * 1000 - durationMs) <= 3000 }
+        val best = close.firstOrNull(hasSynced) ?: close.firstOrNull() ?: all.firstOrNull(hasSynced) ?: return null
+        val lines = if (hasSynced(best)) parseLrc(best.optString("syncedLyrics"))
+        else best.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }?.lines()?.map { LyricLine(-1, it) } ?: return null
+        return lines.takeIf { it.isNotEmpty() }?.let { SongLyrics(it, "LRCLIB") }
+    }
+
+    // --- YouTube Music's own Lyrics tab: words only ---
+
+    private fun youtube(videoId: String): SongLyrics? =
+        InnerTube.lyrics(videoId)?.let { text -> SongLyrics(text.lines().map { LyricLine(-1, it) }, "YouTube Music") }
+
+    private fun get(url: String): String? {
+        val req = okhttp3.Request.Builder().url(url).header("User-Agent", AGENT).build()
+        return http.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null }
+    }
+
+    // --- titles: what lyrics sites file a song under ---
+
+    private val featuring = Regex("""\s*[(\[](feat|ft|with|prod)\.?\s[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+    private val edition = Regex("""\s*[-–(\[]\s*[^-–()\[\]]*(remaster|version|edit|mix|live|mono|stereo|deluxe|from )[^)\]]*[)\]]?\s*$""", RegexOption.IGNORE_CASE)
+
+    fun bareTitle(title: String) = title.replace(featuring, "").replace(edition, "").trim()
+
+    fun mainArtist(artist: String) = artist.split(Regex("""\s*(,|&| x | feat\.? | ft\.? | dan )\s*""", RegexOption.IGNORE_CASE)).first().trim()
+
+    // --- formats ---
+
+    private val stamp = Regex("""^\[(\d+):(\d+(?:\.\d+)?)]\s?(.*)$""")
+
+    fun parseLrc(text: String): List<LyricLine> = text.lines().mapNotNull { line ->
+        stamp.find(line.trim())?.destructured?.let { (m, s, words) -> LyricLine(m.toLong() * 60_000 + (s.toDouble() * 1000).toLong(), words) }
+    }
+
+    private val ttmlLine = Regex("""<p\b[^>]*\bbegin="([^"]+)"[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+    private val tag = Regex("<[^>]+>")
+
+    fun parseTtml(text: String): List<LyricLine> = ttmlLine.findAll(text).map { m ->
+        val words = m.groupValues[2].replace(tag, "").replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\"")
+            .replace(Regex("\\s+"), " ").trim()
+        LyricLine(ttmlTime(m.groupValues[1]), words)
+    }.toList()
+
+    /** TTML clock times: "12.3s", "1:02.5", "00:01:02.500". */
+    fun ttmlTime(t: String): Long {
+        if (t.endsWith("s")) return (t.dropLast(1).toDouble() * 1000).toLong()
+        return (t.split(":").map { it.toDouble() }.fold(0.0) { acc, p -> acc * 60 + p } * 1000).toLong()
+    }
+}

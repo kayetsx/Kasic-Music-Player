@@ -1,0 +1,50 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "app.kasic.android"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "app.kasic.android"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1"
+    }
+    compileOptions {
+        // NewPipeExtractor uses java.nio APIs older Android lacks
+        isCoreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true }
+    // release key: kasic-release.jks + keystore.properties at the repo root, both kept out of git (back them up: updates need the same key)
+    val keys = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
+    if (keys != null) signingConfigs.create("release") {
+        storeFile = file(keys.getProperty("storeFile")); storePassword = keys.getProperty("storePassword")
+        keyAlias = keys.getProperty("keyAlias"); keyPassword = keys.getProperty("keyPassword")
+    }
+    buildTypes { release { signingConfig = signingConfigs.findByName("release") } }
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.javascriptengine:javascriptengine:1.1.1")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-session:1.5.1")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    testImplementation("junit:junit:4.13.2")
+}
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17); optIn.add("androidx.compose.foundation.ExperimentalFoundationApi") } }

@@ -1,0 +1,27 @@
+package app.kasic.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LyricsTest {
+    @Test fun bareTitle() {
+        assertEquals("Happiness", Lyrics.bareTitle("Happiness"))
+        assertEquals("Sesi Potret", Lyrics.bareTitle("Sesi Potret (feat. Ari Lesmana)"))
+        assertEquals("Let It Be", Lyrics.bareTitle("Let It Be - Remastered 2009"))
+        assertEquals("Cinta Dari Seberang", Lyrics.bareTitle("Cinta Dari Seberang (Live Version)"))
+        assertEquals("Hannah Montana", Lyrics.bareTitle("Hannah Montana"))
+    }
+
+    @Test fun mainArtist() {
+        assertEquals("eñau", Lyrics.mainArtist("eñau & Ari Lesmana"))
+        assertEquals("Mala Agatha", Lyrics.mainArtist("Mala Agatha, Seto Rawon"))
+        assertEquals("Rex Orange County", Lyrics.mainArtist("Rex Orange County"))
+    }
+
+    @Test fun formats() {
+        assertEquals(listOf(LyricLine(62_500, "hello"), LyricLine(0, "")), Lyrics.parseLrc("[01:02.50] hello\n[00:00.00]\nnot a line"))
+        assertEquals(62_500L, Lyrics.ttmlTime("00:01:02.500"))
+        assertEquals(12_300L, Lyrics.ttmlTime("12.3s"))
+        assertEquals(listOf(LyricLine(1_000, "Hi there")), Lyrics.parseTtml("""<p begin="1.0s" end="2s"><span>Hi</span> <span>there</span></p>"""))
+    }
+}

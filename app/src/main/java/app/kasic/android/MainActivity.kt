@@ -1,0 +1,641 @@
+package app.kasic.android
+
+import android.Manifest
+import android.content.ComponentName
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import coil.compose.AsyncImage
+import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    private var controller by mutableStateOf<MediaController?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Account.init(this)
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+        ThemeSetting.init(this)
+        setContent { KasicTheme { Surface(color = Bg, contentColor = Paper) { App(controller) } } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val future = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
+        future.addListener({ controller = future.get() }, MoreExecutors.directExecutor())
+    }
+
+    override fun onStop() {
+        controller?.release()
+        controller = null
+        super.onStop()
+    }
+}
+
+fun Song.toMediaItem(): MediaItem = MediaItem.Builder().setMediaId(url).setUri(url)
+    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setArtworkUri(thumb?.toUri()).build())
+    .build()
+
+/** What the screens show about the player, re-read a few times a second. */
+data class Now(
+    val id: String?, val meta: MediaMetadata, val playing: Boolean, val buffering: Boolean,
+    val pos: Long, val dur: Long, val shuffle: Boolean, val repeat: Int, val index: Int, val count: Int,
+)
+
+private fun MediaController.now() = Now(
+    currentMediaItem?.mediaId, mediaMetadata, isPlaying, playbackState == Player.STATE_BUFFERING,
+    currentPosition, duration.coerceAtLeast(0), shuffleModeEnabled, repeatMode, currentMediaItemIndex, mediaItemCount,
+)
+
+/** What a screen can ask the app to do. */
+class Actions(val play: (List<Song>, Int) -> Unit, val open: (Target) -> Unit, val signIn: () -> Unit, val queue: (Song, Boolean) -> Unit = { _, _ -> }, val say: (String) -> Unit = {})
+
+val LocalNowId = compositionLocalOf<String?> { null }
+val LocalPlaying = compositionLocalOf { false }
+val LocalActions = compositionLocalOf<Actions?> { null }
+
+@Composable
+fun App(controller: MediaController?) {
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(0) }
+    val stack = remember { mutableStateListOf<Target>() }
+    var now by remember { mutableStateOf<Now?>(null) }
+    var expanded by remember { mutableStateOf(false) }
+    var signingIn by remember { mutableStateOf(false) }
+    var signedIn by remember { mutableStateOf(Account.signedIn) }
+    var account by remember { mutableStateOf<AccountInfo?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(status) { if (status != null) { delay(2500); status = null } }
+    val search = remember { SearchState() }
+
+    LaunchedEffect(controller) {
+        while (controller != null) {
+            now = controller.now().takeIf { controller.mediaItemCount > 0 }
+            if (now?.playing == true) error = null
+            delay(300)
+        }
+    }
+    DisposableEffect(controller) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(e: PlaybackException) { error = friendly(e.cause?.message ?: e.message ?: "") }
+        }
+        controller?.addListener(listener)
+        onDispose { controller?.removeListener(listener) }
+    }
+    LaunchedEffect(signedIn) {
+        account = if (signedIn) withContext(Dispatchers.IO) { runCatching { InnerTube.account() }.getOrNull() } else null
+    }
+    val n = now
+
+    val actions = remember(controller) {
+        Actions(
+            play = { songs, i -> error = null; controller?.run { setMediaItems(songs.map { it.toMediaItem() }, i, 0); prepare(); play() } },
+            open = { stack.add(it) },
+            signIn = { signingIn = true },
+            queue = { song, next ->
+                controller?.run {
+                    // nothing playing yet: queueing a song just starts it
+                    if (mediaItemCount == 0) { setMediaItem(song.toMediaItem()); prepare(); play() }
+                    else addMediaItem(if (next) currentMediaItemIndex + 1 else mediaItemCount, song.toMediaItem())
+                    status = if (next) "Plays next: ${song.title}" else "Added to queue: ${song.title}"
+                }
+            },
+            say = { status = it },
+        )
+    }
+
+    BackHandler(expanded || stack.isNotEmpty() || signingIn) {
+        when {
+            signingIn -> signingIn = false
+            expanded -> expanded = false
+            else -> stack.removeAt(stack.lastIndex)
+        }
+    }
+
+    CompositionLocalProvider(LocalNowId provides n?.id, LocalPlaying provides (n?.playing == true), LocalActions provides actions) {
+        Box(Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = Bg,
+                bottomBar = {
+                    Column(Modifier.background(Bg).navigationBarsPadding()) {
+                        AnimatedVisibility(n != null && controller != null, enter = expandVertically(tween(280)) + fadeIn(tween(280)), exit = shrinkVertically(tween(200)) + fadeOut(tween(200))) {
+                            if (n != null && controller != null) MiniPlayer(n, controller) { expanded = true }
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = Rule)
+                        TabBar(if (stack.isEmpty()) tab else -1) { i -> tab = i; stack.clear() }
+                    }
+                },
+            ) { pad ->
+                Box(Modifier.padding(pad).fillMaxSize()) {
+                    val top = stack.lastOrNull()
+                    if (top != null) key(top, signedIn) { BrowseScreen(top, actions) { stack.removeAt(stack.lastIndex) } }
+                    else when (tab) {
+                        0 -> HomeScreen(actions, account, signedIn) { tab = 3 }
+                        1 -> ExploreScreen(actions, signedIn)
+                        2 -> SearchScreen(search, actions)
+                        else -> LibraryScreen(actions, signedIn, account) { Account.signOut(); Pages.cache.clear(); signedIn = false }
+                    }
+                    // messages float above the player instead of pushing the screen up
+                    Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        error?.let { e ->
+                            Row(Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(12.dp)).background(Panel, RoundedCornerShape(12.dp)).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Couldn't play this song", color = Paper, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(e, color = Dim, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                TextButton({ error = null; controller?.run { seekToNext(); prepare(); play() } }) { Text("Skip", color = Paper, fontWeight = FontWeight.Bold) }
+                                IconButton({ error = null }) { Ico(Ic.Close, "Dismiss", Modifier.size(18.dp), tint = Dim) }
+                            }
+                        }
+                        AnimatedVisibility(status != null, enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
+                            Text(status ?: "", Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(12.dp)).background(Panel, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
+                                color = Paper, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(expanded && n != null && controller != null, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+                if (n != null && controller != null) FullPlayer(n, controller) { expanded = false }
+            }
+
+            if (signingIn) SignInScreen { ok ->
+                signingIn = false
+                if (ok) { Pages.cache.clear(); signedIn = true; scope.launch { tab = 0 } }
+            }
+        }
+    }
+}
+
+/** A play failure in plain words; YouTube's own message is technical. */
+private fun friendly(raw: String) = when {
+    "not a bot" in raw || "Sign in to confirm" in raw -> "YouTube wants to check this isn't a bot. Try again in a few minutes."
+    "your age" in raw || "age" in raw && "confirm" in raw -> "This song is age-restricted on YouTube."
+    "403" in raw -> "YouTube refused the stream. Skip, or try it again."
+    "nable to resolve host" in raw || "network" in raw.lowercase() || "timeout" in raw.lowercase() -> "No connection. Downloaded songs still play."
+    "unavailable" in raw.lowercase() || "not available" in raw.lowercase() -> "This song isn't available."
+    else -> "Something went wrong loading it."
+}
+
+/** Four tabs, no pill: the current one is in full ink with a filled icon, the rest step back. */
+@Composable
+private fun TabBar(selected: Int, onSelect: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(56.dp)) {
+        listOf(
+            Triple("Home", Ic.HomeFill, Ic.Home),
+            Triple("Explore", Ic.ExploreFill, Ic.Explore),
+            Triple("Search", Ic.SearchFill, Ic.Search),
+            Triple("Library", Ic.LibraryFill, Ic.Library),
+        ).forEachIndexed { i, (label, on, off) ->
+            val sel = i == selected
+            Column(
+                Modifier.weight(1f).fillMaxHeight().selectable(sel, interactionSource = null, indication = null, role = Role.Tab) { onSelect(i) },
+                Arrangement.Center, Alignment.CenterHorizontally,
+            ) {
+                Ico(if (sel) on else off, null, Modifier.size(24.dp), tint = if (sel) Paper else Dim)
+                Text(label, Modifier.padding(top = 2.dp), fontSize = 10.sp, color = if (sel) Paper else Dim, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+@Composable
+fun Art(uri: Any?, modifier: Modifier, corner: Int = 6) {
+    Box(modifier.clip(RoundedCornerShape(corner.dp)).background(Panel), Alignment.Center) {
+        Ico(Ic.Note, null, tint = Rule)
+        AsyncImage(uri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    }
+}
+
+/** A song as a tracklist line: its number in mono, cover, title and artist, and its length. */
+@Composable
+fun SongRow(song: Song, number: Int? = null, onClick: () -> Unit) {
+    val current = song.url == LocalNowId.current
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = { menu = true }, onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (number != null) Box(Modifier.width(30.dp)) {
+            if (current) EqBars(LocalPlaying.current)
+            else Text("%02d".format(number), style = Numeral)
+        }
+        Art(song.thumb, Modifier.size(48.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Paper, fontWeight = if (current) FontWeight.ExtraBold else FontWeight.Medium)
+            Text(song.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = Dim)
+        }
+        if (song.seconds > 0) Text(time(song.seconds * 1000), style = Numeral)
+        Box {
+            IconButton({ menu = true }) { Ico(Ic.More, "More for ${song.title}", Modifier.size(20.dp), tint = Dim) }
+            SongMenu(song, menu) { menu = false }
+        }
+    }
+}
+
+/** Play next / Add to queue / Like, for one song: a sheet from the bottom, from its menu button or a long press. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SongMenu(song: Song, open: Boolean, close: () -> Unit) {
+    val actions = LocalActions.current ?: return
+    if (!open) return
+    LaunchedEffect(song.url) { withContext(Dispatchers.IO) { Likes.sync(song.url) } }
+    val liked = Likes.isLiked(song.url)
+    val saved = Downloads.isSaved(song.url)
+    val loading = Downloads.progress[song.url]
+    ModalBottomSheet(close, containerColor = Panel, shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp), dragHandle = {
+        Box(Modifier.padding(vertical = 10.dp).size(36.dp, 4.dp).background(Rule, CircleShape))
+    }) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Art(song.thumb, Modifier.size(52.dp))
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Paper, fontWeight = FontWeight.Bold)
+                Text(song.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Dim, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        HorizontalDivider(Modifier.padding(top = 8.dp), color = Rule)
+        @Composable fun Choice(icon: Int, label: String, onClick: () -> Unit) =
+            Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f), color = Paper, fontSize = 17.sp)
+                Ico(icon, null, Modifier.size(22.dp), tint = Paper)
+            }
+        Choice(Ic.Next, "Play next") { actions.queue(song, true); close() }
+        Choice(Ic.Queue, "Add to queue") { actions.queue(song, false); close() }
+        Choice(if (liked) Ic.Heart else Ic.HeartLine, if (liked) "Remove from Liked songs" else "Like") {
+            Likes.toggle(song.url, actions.say)
+            close()
+        }
+        when {
+            loading != null -> Choice(Ic.Download, "Downloading… ${(loading * 100).toInt()}%") {}
+            saved -> Choice(Ic.Downloaded, "Remove download") { Downloads.remove(song.url); actions.say("Removed: ${song.title}"); close() }
+            else -> Choice(Ic.Download, "Download") { Downloads.download(song, actions.say); actions.say("Downloading: ${song.title}"); close() }
+        }
+        Spacer(Modifier.navigationBarsPadding().height(12.dp))
+    }
+}
+
+@Composable
+fun MiniPlayer(n: Now, c: MediaController, onOpen: () -> Unit) {
+    // a rounded card floating over the tab bar
+    val ink = Paper
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).shadow(8.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).background(Panel).clickable(onClick = onOpen)) {
+        Row(Modifier.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Art(n.meta.artworkUri, Modifier.size(42.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(n.meta.title?.toString() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold, color = ink)
+                Text(n.meta.artist?.toString() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = 0.7f))
+            }
+            if (n.buffering) CircularProgressIndicator(Modifier.size(40.dp).padding(10.dp), color = ink, strokeWidth = 2.dp)
+            else IconButton({ if (n.playing) c.pause() else c.play() }) { Ico(if (n.playing) Ic.Pause else Ic.Play, if (n.playing) "Pause" else "Play", Modifier.size(24.dp), tint = ink) }
+            IconButton({ c.seekToNext() }) { Ico(Ic.Next, "Next", Modifier.size(22.dp), tint = ink) }
+        }
+        // progress along the slab's bottom edge
+        Box(Modifier.fillMaxWidth().height(2.dp).background(ink.copy(alpha = 0.2f))) {
+            Box(Modifier.fillMaxWidth(smoothProgress(n)).fillMaxHeight().background(ink))
+        }
+    }
+}
+
+private enum class PlayerPanel { ART, LYRICS, QUEUE }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FullPlayer(n: Now, c: MediaController, onClose: () -> Unit) {
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    var panel by remember { mutableStateOf(PlayerPanel.ART) }
+    var sleepMenu by remember { mutableStateOf(false) }
+    n.id?.let { id -> LaunchedEffect(id) { withContext(Dispatchers.IO) { Likes.sync(id) } } }
+    // swipe: down closes the player, sideways on the cover changes the song
+    var pull by remember { mutableFloatStateOf(0f) }
+    val shown by animateFloatAsState(pull, if (pull == 0f) tween(220) else snap(), label = "pull")
+    val swipe = Modifier.pointerInput(Unit) {
+        var dx = 0f; var dy = 0f
+        detectDragGestures(
+            onDragStart = { dx = 0f; dy = 0f },
+            onDragEnd = {
+                when {
+                    dy > 220 && dy > kotlin.math.abs(dx) -> onClose()
+                    panel == PlayerPanel.ART && dx < -160 && kotlin.math.abs(dx) > dy -> c.seekToNext()
+                    panel == PlayerPanel.ART && dx > 160 && dx > kotlin.math.abs(dy) -> c.seekToPrevious()
+                }
+                pull = 0f
+            },
+            onDragCancel = { pull = 0f },
+        ) { _, d -> dx += d.x; dy += d.y; pull = dy.coerceAtLeast(0f) }
+    }
+    Column(
+        Modifier.fillMaxSize()
+            .graphicsLayer { translationY = shown }
+            .background(Bg)
+            .clickable(enabled = false) {}
+            .systemBarsPadding().padding(horizontal = 20.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().then(swipe).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClose, Modifier.offset(x = (-12).dp)) { Ico(Ic.Down, "Close", Modifier.size(26.dp), tint = Paper) }
+            Spacer(Modifier.weight(1f))
+            // where this song sits in the queue, like a side's track number
+            if (n.count > 1) Text("%02d / %02d".format(n.index + 1, n.count), style = Numeral.copy(color = Paper))
+            Box {
+                ToggleIcon(Ic.Moon, "Sleep timer", Sleep.on) { sleepMenu = true }
+                DropdownMenu(sleepMenu, { sleepMenu = false }, containerColor = Panel) {
+                    Sleep.at?.let { at -> Text("Stops in ${((at - System.currentTimeMillis()) / 60_000 + 1)} min", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Dim, style = MaterialTheme.typography.bodySmall) }
+                    listOf(15, 30, 45, 60).forEach { m ->
+                        DropdownMenuItem({ Text("$m minutes", color = Paper) }, { Sleep.afterSong = null; Sleep.at = System.currentTimeMillis() + m * 60_000L; sleepMenu = false })
+                    }
+                    DropdownMenuItem({ Text("End of this song", color = Paper) }, { Sleep.at = null; Sleep.afterSong = n.id; sleepMenu = false })
+                    if (Sleep.on) DropdownMenuItem({ Text("Turn off", color = Paper) }, { Sleep.at = null; Sleep.afterSong = null; sleepMenu = false })
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().then(if (panel == PlayerPanel.ART) swipe else Modifier), Alignment.Center) {
+            when (panel) {
+                PlayerPanel.ART -> {
+                    // a paused record sits back a little; playing, it comes forward
+                    val scale by animateFloatAsState(if (n.playing || n.buffering) 1f else 0.86f, tween(450, easing = FastOutSlowInEasing), label = "cover")
+                    Crossfade(n.meta.artworkUri, animationSpec = tween(400), label = "art") { uri ->
+                        Art(uri, Modifier.fillMaxWidth().aspectRatio(1f).graphicsLayer { scaleX = scale; scaleY = scale }.shadow(16.dp, RoundedCornerShape(12.dp)), 12)
+                    }
+                }
+                PlayerPanel.LYRICS -> LyricsView(n, c)
+                PlayerPanel.QUEUE -> QueueView(n, c)
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Crossfade(n.meta.title?.toString() ?: "", animationSpec = tween(300), label = "title") { t -> Text(t, style = Display.copy(fontSize = 24.sp, lineHeight = 28.sp, letterSpacing = (-0.3).sp), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                Text(n.meta.artist?.toString() ?: "", Modifier.padding(top = 2.dp), color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            n.id?.let { url ->
+                val liked = Likes.isLiked(url)
+                IconButton({ Likes.toggle(url) }) { Ico(if (liked) Ic.Heart else Ic.HeartLine, if (liked) "Unlike" else "Like", Modifier.size(26.dp), tint = Paper) }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        val fraction = dragging ?: smoothProgress(n)
+        Slider(
+            value = fraction,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = { dragging?.let { c.seekTo((it * n.dur).toLong()) }; dragging = null },
+            thumb = { Box(Modifier.size(12.dp).background(Paper, CircleShape)) },
+            track = {
+                Box(Modifier.fillMaxWidth().height(2.dp).background(Paper.copy(alpha = 0.27f))) {
+                    Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Paper))
+                }
+            },
+            modifier = Modifier.height(28.dp),
+        )
+        Row(Modifier.fillMaxWidth()) {
+            Text(time(dragging?.let { (it * n.dur).toLong() } ?: n.pos), style = Numeral)
+            Spacer(Modifier.weight(1f))
+            Text(time(n.dur), style = Numeral)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            ToggleIcon(Ic.Shuffle, "Shuffle", n.shuffle) { c.shuffleModeEnabled = !n.shuffle }
+            IconButton({ c.seekToPrevious() }, Modifier.size(56.dp)) { Ico(Ic.Prev, "Previous", Modifier.size(30.dp), tint = Paper) }
+            // the one big control: a near-square key, like a deck's play button
+            val press = remember { MutableInteractionSource() }
+            val pressed by press.collectIsPressedAsState()
+            val keyScale by animateFloatAsState(if (pressed) 0.9f else 1f, tween(120), label = "key")
+            Box(
+                Modifier.size(72.dp).graphicsLayer { scaleX = keyScale; scaleY = keyScale }.clip(RoundedCornerShape(8.dp)).background(Paper)
+                    .clickable(press, indication = null, role = Role.Button) { if (n.playing) c.pause() else c.play() },
+                Alignment.Center,
+            ) {
+                if (n.buffering) CircularProgressIndicator(Modifier.size(28.dp), color = Bg, strokeWidth = 2.dp)
+                else Ico(if (n.playing) Ic.Pause else Ic.Play, if (n.playing) "Pause" else "Play", Modifier.size(32.dp), tint = Bg)
+            }
+            IconButton({ c.seekToNext() }, Modifier.size(56.dp)) { Ico(Ic.Next, "Next", Modifier.size(30.dp), tint = Paper) }
+            ToggleIcon(if (n.repeat == Player.REPEAT_MODE_ONE) Ic.RepeatOne else Ic.Repeat, "Repeat", n.repeat != Player.REPEAT_MODE_OFF) {
+                c.repeatMode = when (n.repeat) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), Arrangement.SpaceBetween) {
+            PanelButton(Ic.Queue, "Up next", panel == PlayerPanel.QUEUE) { panel = if (panel == PlayerPanel.QUEUE) PlayerPanel.ART else PlayerPanel.QUEUE }
+            PanelButton(Ic.Lyrics, "Lyrics", panel == PlayerPanel.LYRICS) { panel = if (panel == PlayerPanel.LYRICS) PlayerPanel.ART else PlayerPanel.LYRICS }
+        }
+    }
+}
+
+@Composable
+private fun PanelButton(icon: Int, label: String, on: Boolean, onClick: () -> Unit) {
+    Row(Modifier.selectable(on, role = Role.Tab, onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Ico(icon, null, Modifier.size(18.dp), tint = if (on) Paper else Dim)
+        Text(label, Modifier.padding(start = 8.dp), color = if (on) Paper else Dim, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
+    }
+}
+
+@Composable
+fun LyricsView(n: Now, c: MediaController) {
+    val title = n.meta.title?.toString() ?: ""
+    val artist = n.meta.artist?.toString() ?: ""
+    val videoId = n.id?.toUri()?.getQueryParameter("v") ?: ""
+    var lyrics by remember(n.id) { mutableStateOf<SongLyrics?>(null) }
+    var loading by remember(n.id) { mutableStateOf(true) }
+    LaunchedEffect(n.id, n.dur > 0) {
+        if (n.dur <= 0) return@LaunchedEffect // the length picks the right LRCLIB match, so wait for it
+        lyrics = withContext(Dispatchers.IO) { runCatching { Lyrics.fetch(videoId, title, artist, n.dur) }.getOrNull() }
+        loading = false
+    }
+    val l = lyrics
+    val uri = LocalUriHandler.current
+    when {
+        loading -> CircularProgressIndicator(Modifier.size(28.dp), color = Dim, strokeWidth = 2.dp)
+        l == null -> Text("No lyrics found for this song.", color = Dim)
+        else -> {
+            val current = if (l.synced) l.lines.indexOfLast { it.ms <= n.pos + 300 } else -1
+            val list = rememberLazyListState()
+            // follow the song, but leave the list alone for a few seconds after the listener scrolls it
+            val dragged by list.interactionSource.collectIsDraggedAsState()
+            var lastDrag by remember { mutableLongStateOf(0L) }
+            LaunchedEffect(dragged) { if (dragged) lastDrag = System.currentTimeMillis() }
+            LaunchedEffect(current) {
+                if (current < 0 || System.currentTimeMillis() - lastDrag < 3000) return@LaunchedEffect
+                list.animateScrollToItem(current, -list.layoutInfo.viewportSize.height / 4)
+            }
+            // lines start at the top; room below lets the last ones still reach the reading spot. Edges fade instead of cutting a line in half.
+            LazyColumn(
+                Modifier.fillMaxSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.06f to Color.Black, 0.85f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+                    },
+                state = list, contentPadding = PaddingValues(top = 12.dp, bottom = 280.dp),
+            ) {
+                itemsIndexed(l.lines) { i, line ->
+                    val on = !l.synced || i == current
+                    val color by animateColorAsState(
+                        when { on -> Paper; i < current -> Dim; else -> Paper.copy(alpha = 0.4f) }, tween(350), label = "line",
+                    )
+                    // the sung line grows to full size; the rest sit back
+                    val scale by animateFloatAsState(if (on) 1f else 0.9f, tween(350, easing = FastOutSlowInEasing), label = "lineScale")
+                    val interlude = line.text.isBlank() && i == current && l.synced
+                    val breathe = if (interlude) rememberInfiniteTransition(label = "breath").animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "b").value else 1f
+                    Text(
+                        line.text.ifBlank { "\u2022 \u2022 \u2022" },
+                        Modifier.fillMaxWidth().clickable(enabled = l.synced) { c.seekTo(line.ms) }.padding(vertical = 8.dp)
+                            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = breathe; transformOrigin = TransformOrigin(0f, 0.5f) },
+                        style = Display.copy(fontSize = 26.sp, lineHeight = 32.sp),
+                        color = color,
+                    )
+                }
+                item {
+                    // Unison asks apps to credit it with a link to the song's page there
+                    val unison = l.source.startsWith("Unison")
+                    Text(
+                        "Lyrics from ${l.source}",
+                        Modifier.padding(top = 16.dp).clickable(enabled = unison) { uri.openUri("https://unison.betterlyrics.org/song/$videoId") },
+                        color = Dim, style = Numeral.copy(textDecoration = if (unison) androidx.compose.ui.text.style.TextDecoration.Underline else null),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun QueueView(n: Now, c: MediaController) {
+    val list = rememberLazyListState(n.index.coerceAtLeast(0))
+    val after = n.count - n.index - 1
+    var moving by remember { mutableStateOf<Int?>(null) }
+    var offset by remember { mutableFloatStateOf(0f) }
+    var rowPx by remember { mutableFloatStateOf(150f) }
+    Column(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Up next", Modifier.weight(1f), style = Heading)
+        if (after > 0) TextButton({ c.removeMediaItems(n.index + 1, n.count) }) { Text("Clear queue", color = Dim) }
+    }
+    if (after == 0) Text("Nothing queued after this song. Use a song's \u22EE menu to add one.", Modifier.padding(vertical = 8.dp), color = Dim, style = MaterialTheme.typography.bodySmall)
+    LazyColumn(Modifier.fillMaxSize(), state = list) {
+        items(n.count) { i ->
+            val item = c.getMediaItemAt(i)
+            val playing = i == n.index
+            Row(Modifier.fillMaxWidth().zIndex(if (moving == i) 1f else 0f).graphicsLayer { if (moving == i) translationY = offset }
+                .background(if (moving == i) Panel else Color.Transparent).onSizeChanged { rowPx = it.height.toFloat() }
+                .clickable { c.seekTo(i, 0) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(34.dp)) {
+                    if (playing) EqBars(n.playing)
+                    else Text("%02d".format(i + 1), style = Numeral)
+                }
+                Art(item.mediaMetadata.artworkUri, Modifier.size(42.dp))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(item.mediaMetadata.title?.toString() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (playing) FontWeight.ExtraBold else FontWeight.Normal, color = if (playing) Paper else Paper)
+                    Text(item.mediaMetadata.artist?.toString() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, color = Dim, style = MaterialTheme.typography.bodySmall)
+                }
+                if (!playing) IconButton({ c.removeMediaItem(i) }) { Ico(Ic.Close, "Remove from queue", Modifier.size(18.dp), tint = Dim) }
+                // drag the handle up or down to move the song
+                Box(Modifier.size(40.dp).pointerInput(i, n.count) {
+                    var dy = 0f
+                    detectVerticalDragGestures(onDragStart = { dy = 0f; moving = i }, onDragEnd = {
+                        val to = (i + kotlin.math.round(dy / rowPx).toInt()).coerceIn(0, n.count - 1)
+                        if (to != i) c.moveMediaItem(i, to)
+                        moving = null; offset = 0f
+                    }, onDragCancel = { moving = null; offset = 0f }) { _, d -> dy += d; offset = dy }
+                }, Alignment.Center) { Ico(Ic.Queue, "Drag to move", Modifier.size(20.dp), tint = Dim) }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+fun ToggleIcon(icon: Int, label: String, on: Boolean, onClick: () -> Unit) {
+    // on: full ink with a dot under it, since there is no colour to say it
+    IconButton(onClick) {
+        Box(contentAlignment = Alignment.Center) {
+            Ico(icon, label, tint = if (on) Paper else Dim)
+            if (on) Box(Modifier.offset(y = 16.dp).size(4.dp).background(Paper, CircleShape))
+        }
+    }
+}
+
+fun time(ms: Long): String = (ms / 1000).let { "%d:%02d".format(it / 60, it % 60) }
+
+/** Position as a 0..1 fraction that glides between the player's 300 ms updates instead of jumping. */
+@Composable
+fun smoothProgress(n: Now): Float {
+    val target = if (n.dur > 0) (n.pos.toFloat() / n.dur).coerceIn(0f, 1f) else 0f
+    return animateFloatAsState(target, if (n.playing) tween(300, easing = LinearEasing) else snap(), label = "progress").value
+}
+
+/** "Now playing" mark: three bars that move while the music plays and settle when it's paused. */
+@Composable
+fun EqBars(playing: Boolean) {
+    val t = rememberInfiniteTransition(label = "eq")
+    Row(Modifier.size(16.dp).semantics { contentDescription = if (playing) "Playing" else "Paused" }, Arrangement.spacedBy(2.dp), Alignment.Bottom) {
+        listOf(520, 380, 640).forEachIndexed { i, ms ->
+            val h = if (playing) t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(ms, easing = FastOutSlowInEasing), RepeatMode.Reverse, StartOffset(i * 120)), label = "bar$i").value
+                    else listOf(0.45f, 0.7f, 0.35f)[i]
+            Box(Modifier.width(3.dp).fillMaxHeight(h).background(Paper, RoundedCornerShape(1.dp)))
+        }
+    }
+}
