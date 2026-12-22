@@ -123,7 +123,7 @@ fn soft(painter: &Painter, at: Pos2, galley: &Arc<Galley>, light: f32, blur: f32
     }
 }
 
-/// The sung part of a line in full white, with a soft edge and a glow on the word being sung. `on` fades it all.
+/// The sung part of a line in full white, with a soft edge. `on` fades it all.
 fn sing(ui: &Ui, at: Pos2, galley: &Arc<Galley>, text: &str, (from, to, part): (usize, usize, f32), on: f32) {
     let white = |light: f32| Color32::from_white_alpha((255.0 * light * on) as u8);
     if from == text.len() { ui.painter().galley(at, galley.clone(), white(1.0)); return }
@@ -138,10 +138,6 @@ fn sing(ui: &Ui, at: Pos2, galley: &Arc<Galley>, text: &str, (from, to, part): (
 
     within(Rect::everything_above(start.top())).galley(at, galley.clone(), white(1.0));
     let row = |left: f32, right: f32| Rect::from_x_y_ranges(left..=right, start.y_range());
-    if part > 0.0 {
-        let near = start.height() * 0.25;
-        soft(&within(row(start.left() - near, edge).expand2(vec2(0.0, near))), at, galley, 110.0 * on * (part * std::f32::consts::PI).sin(), near * 0.7);
-    }
     within(row(f32::NEG_INFINITY, edge)).galley(at, galley.clone(), white(1.0));
     if part > 0.0 {
         let step = start.height() * 0.06;
@@ -247,20 +243,24 @@ impl App {
             return act;
         }
         ui.multiply_opacity(1.0 - deep);
-        Panel::left("nav").exact_size(188.0).resizable(false).frame(page.inner_margin(Margin::symmetric(12, 14))).show(ui, |ui| {
+        let (mut together, mut queue) = (self.side == Some(Side::Together), self.side == Some(Side::Queue) && !self.queue.is_empty());
+        // with little room the menu keeps only its icons
+        let tight = ui.max_rect().width() - if together || queue { PANEL } else { 0.0 } < 860.0;
+        let menu = egui::lerp(200.0..=68.0, glide(ui.ctx(), ui.scope_id().with("tight"), tight, 0.22));
+        Panel::left("nav").exact_size(menu).resizable(false).frame(page.inner_margin(Margin::symmetric(12, 14))).show(ui, |ui| {
             let (logo, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
             draw(ui, logo.left_center() + vec2(22.0, 0.0), sign::LOGO, 28.0, paper());
-            line(ui, logo.left_center() + vec2(42.0, 0.0), "Kasic", bold(23.0), paper(), 100.0);
+            if menu > 150.0 { line(ui, logo.left_center() + vec2(42.0, 0.0), "Kasic", bold(23.0), paper(), 100.0) }
             ui.add_space(14.0);
-            let tab = |v: &View| match &v.place { Place::Browse(b, _) if b == HOME || b == EXPLORE => Some(v.place.clone()), Place::Library => Some(Place::Library), _ => None };
+            let tab = |v: &View| match &v.place { Place::Browse(b, _) if b == HOME || b == EXPLORE => Some(v.place.clone()), Place::Library | Place::Search(_) => Some(v.place.clone()), _ => None };
             let here = self.views.iter().rev().find_map(tab);
             let page = |id: &str| Place::Browse(id.into(), None);
             for (name, place, light, full) in [("Home", page(HOME), sign::HOUSE, sign::HOUSE_FILL), ("Explore", page(EXPLORE), sign::COMPASS, sign::COMPASS_FILL), ("Library", Place::Library, sign::LIBRARY, sign::LIBRARY)] {
                 let on = match (&here, &place) { (Some(Place::Browse(a, _)), Place::Browse(b, _)) => a == b, (Some(a), b) => a == b, _ => false };
                 if nav(ui, name, if on { full } else { light }, on).clicked() { act = Some(Act::Open(place)) }
             }
-            let together = self.side == Some(Side::Together);
-            let r = nav(ui, "Listen together", sign::PEOPLE, together);
+            // it opens a panel, not a page, so it's never marked as where you are
+            let r = nav(ui, "Listen together", sign::PEOPLE, false);
             // a session goes on with its panel closed: say so
             if self.session.role.is_some() { ui.painter().circle_filled(r.rect.right_center() - vec2(4.0, 0.0), 3.0, paper()); }
             if r.clicked() { self.side = (!together).then_some(Side::Together) }
@@ -274,8 +274,8 @@ impl App {
                 if nav(ui, name, sign, false).on_hover_text("Auto follows Windows").clicked() { self.saved.theme = (self.saved.theme + 1) % 3; self.keep() }
             });
         });
-        let side = |id: &'static str| Panel::right(id).exact_size(320.0).resizable(false).frame(page.inner_margin(Margin::same(16)));
-        let (mut together, mut queue) = (self.side == Some(Side::Together), self.side == Some(Side::Queue) && !self.queue.is_empty());
+        let side = |id: &'static str| // below the window's own buttons
+            Panel::right(id).exact_size(PANEL).resizable(false).frame(page.inner_margin(Margin { left: 16, right: 16, top: 50, bottom: 12 }));
         let aside = glide(ui.ctx(), ui.scope_id().with("aside"), together || queue, 0.22);
         side("together").show_collapsible(ui, &mut together, |ui| self.together_panel(ui));
         side("queue up").show_collapsible(ui, &mut queue, |ui| act = act.take().or(self.queue_list(ui)));
@@ -309,12 +309,17 @@ impl App {
                 Some(Ok(page)) => {
                     act = chips(ui, &page.chips);
                     if !page.title.is_empty() { act = act.take().or(self.header(ui, page)) }
-                    if view.place == Place::Library { act = act.take().or(library(ui)) }
+                    if view.place == Place::Library { act = act.take().or(library(ui, self.saved.downloads.len())) }
                     else if view.place == Place::Downloads && page.shelves.is_empty() { ui.label(RichText::new("Downloads").font(bold(32.0))); ui.label(RichText::new("Nothing downloaded yet. Use a song's ··· button, or Download on an album or playlist: it then plays without internet.").color(dim())); }
                     else if page.shelves.is_empty() { ui.label(RichText::new("Nothing here.").color(dim())); }
                     // in an album or playlist the whole list plays; a song from Home or a search starts its own radio
                     let whole = match &view.place { Place::Browse(b, _) => b != HOME && b != EXPLORE, p => *p == Place::Downloads };
-                    for (i, shelf) in page.shelves.iter().enumerate() { act = act.take().or(self.shelf(ui, shelf, (view.id, i), whole)) }
+                    for (i, shelf) in page.shelves.iter().enumerate() {
+                        let top = match shelf.items.as_slice() { [it] if i == 0 && matches!(view.place, Place::Search(_)) => Some(it), _ => None };
+                        if let Some(it) = top { act = act.take().or(self.top_result(ui, it)); continue }
+                        // an album stays one long list; songs among other things share the width
+                        act = act.take().or(self.shelf(ui, shelf, (view.id, i), whole, page.shelves.len() > 1))
+                    }
                 }
             }
             ui.add_space(24.0);
@@ -324,39 +329,41 @@ impl App {
 
     fn header(&self, ui: &mut Ui, page: &Page) -> Option<Act> {
         let songs: Vec<Song> = page.shelves.iter().find(|s| s.kind == Kind::List)?.items.iter().filter_map(Item::song).collect();
-        let mut act = None;
-        ui.horizontal(|ui| {
-            if page.thumb.is_some() {
-                let (rect, _) = ui.allocate_exact_size(vec2(180.0, 180.0), Sense::hover());
-                self.art.paint(ui, page.thumb.as_deref(), rect, false);
-                ui.add_space(12.0);
-            }
-            ui.vertical(|ui| {
-                if page.thumb.is_some() { ui.add_space(24.0) }
-                ui.label(RichText::new(&page.title).font(bold(32.0)));
-                ui.label(RichText::new(&page.subtitle).color(dim()));
-                ui.add_space(8.0);
-                if !songs.is_empty() {
-                    ui.horizontal(|ui| {
-                        if pill(ui, "Play", true) { act = Some(Act::Play(songs.clone(), 0)) }
-                        if pill(ui, "Shuffle", false) { let mut s = songs.clone(); shuffle(&mut s); act = Some(Act::Play(s, 0)) }
-                        if songs.iter().any(|s| self.saved.download(&s.id).is_none()) && pill(ui, "Download", false) { act = Some(Act::Download(songs.clone())) }
-                    });
-                }
-            });
-        });
+        let wide = ui.available_width();
+        let words = |ui: &mut Ui| {
+            let mut act = None;
+            let mut buttons = |ui: &mut Ui| if !songs.is_empty() {
+                ui.horizontal(|ui| {
+                    if pill(ui, "Play", true) { act = Some(Act::Play(songs.clone(), 0)) }
+                    if pill(ui, "Shuffle", false) { let mut s = songs.clone(); shuffle(&mut s); act = Some(Act::Play(s, 0)) }
+                    if songs.iter().any(|s| self.saved.download(&s.id).is_none()) && pill(ui, "Download", false) { act = Some(Act::Download(songs.clone())) }
+                });
+            };
+            let title = |ui: &mut Ui| { ui.label(RichText::new(&page.title).font(bold((wide * 0.045).clamp(26.0, 44.0)))); };
+            let about = |ui: &mut Ui| if !page.subtitle.is_empty() { ui.label(RichText::new(&page.subtitle).color(dim())); };
+            // beside a cover they stand on its lower edge, so they're laid from there up
+            if page.thumb.is_some() { buttons(ui); ui.add_space(8.0); about(ui); title(ui) } else { title(ui); about(ui); ui.add_space(8.0); buttons(ui) }
+            act
+        };
+        let act = if page.thumb.is_some() {
+            let side = (wide * 0.24).clamp(96.0, 232.0);
+            let (all, _) = ui.allocate_exact_size(vec2(wide, side), Sense::hover());
+            self.art.paint(ui, page.thumb.as_deref(), Rect::from_min_size(all.min, vec2(side, side)), false);
+            let beside = Rect::from_min_max(all.min + vec2(side + 24.0, 0.0), all.max - vec2(0.0, 4.0));
+            ui.scope_builder(UiBuilder::new().max_rect(beside).layout(Layout::bottom_up(Align::Min)), words).inner
+        } else { words(ui) };
         ui.add_space(12.0);
         act
     }
 
-    fn shelf(&self, ui: &mut Ui, shelf: &Shelf, id: (u64, usize), whole: bool) -> Option<Act> {
+    fn shelf(&self, ui: &mut Ui, shelf: &Shelf, id: (u64, usize), whole: bool, share: bool) -> Option<Act> {
         let mut act = None;
         let wide = ui.available_width();
         let plain = shelf.items.iter().all(|i| i.thumb.is_none()); // moods and genres have no picture
         // how many fit on one page of this shelf
         let (columns, rows) = match shelf.kind {
-            Kind::List => (1, usize::MAX),
-            Kind::Mix => (if wide >= 640.0 { 2 } else { 1 }, 4),
+            Kind::List => (if share && wide >= 760.0 && shelf.items.len() > 2 { 2 } else { 1 }, usize::MAX),
+            Kind::Mix => (((wide / 380.0) as usize).clamp(1, 3), 4),
             Kind::Cards | Kind::Grid => (((wide + 16.0) / 172.0).floor().max(1.0) as usize, if shelf.kind == Kind::Grid { usize::MAX } else if plain { 3 } else { 1 }),
         };
         let fit = columns.saturating_mul(rows);
@@ -366,10 +373,10 @@ impl App {
         let songs = || shelf.items.iter().filter_map(Item::song).collect::<Vec<_>>();
 
         if !shelf.title.is_empty() {
-            ui.add_space(18.0);
+            ui.add_space(22.0);
             let (rect, _) = ui.allocate_exact_size(vec2(wide, 38.0), Sense::hover());
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, rule()));
-            line(ui, rect.left_center(), &shelf.title, bold(if id.1 == 0 { 24.0 } else { 20.0 }), paper(), wide - 170.0);
+            line(ui, rect.left_center(), &shelf.title, bold(21.0), paper(), wide - if wide < 400.0 { 90.0 } else { 200.0 });
             {
                 // a child of its own: it must not move what comes below
                 let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
@@ -377,13 +384,12 @@ impl App {
                 if pages > 1 {
                     if icon(ui, sign::RIGHT, "More", at + 1 < pages, false) { at += 1 }
                     if icon(ui, sign::LEFT, "Before", at > 0, false) { at -= 1 }
-                    ui.label(RichText::new(format!("{:02}/{pages:02}", at + 1)).monospace().size(12.0).color(dim()));
-                    ui.add_space(8.0);
+                    if wide >= 400.0 { ui.label(RichText::new(format!("{:02}/{pages:02}", at + 1)).monospace().size(12.0).color(dim())); ui.add_space(8.0); }
                 }
-                if shelf.kind == Kind::Mix && pill(ui, "Play all", false) { act = Some(Act::Play(songs(), 0)) }
+                if shelf.kind == Kind::Mix && wide >= 400.0 && pill(ui, "Play all", false) { act = Some(Act::Play(songs(), 0)) }
             }
             ui.data_mut(|d| d.insert_temp(key, at));
-            ui.add_space(4.0);
+            ui.add_space(6.0);
         }
 
         let first = at.saturating_mul(fit).min(shelf.items.len());
@@ -437,9 +443,35 @@ impl App {
         self.art.paint(ui, it.thumb.as_deref(), cover, it.round);
         let near = hot(ui, &r, r.hovered());
         if near > 0.0 { ui.painter().rect_filled(cover, if it.round { width / 2.0 } else { 4.0 }, Color32::from_black_alpha((70.0 * near) as u8)); }
+        if near > 0.0 && it.song().is_some() {
+            let spot = cover.right_bottom() - vec2(30.0, 30.0 - 6.0 * (1.0 - near));
+            ui.painter().circle_filled(spot, 20.0, Color32::from_white_alpha((255.0 * near) as u8));
+            draw(ui, spot, sign::PLAY, 18.0, Color32::from_black_alpha((255.0 * near) as u8));
+        }
         line(ui, cover.left_bottom() + vec2(0.0, 15.0), &it.title, bold(14.0), paper(), width);
         line(ui, cover.left_bottom() + vec2(0.0, 34.0), &it.subtitle, body(13.0), dim(), width);
         r
+    }
+
+    /// What a search most likely meant, large.
+    fn top_result(&self, ui: &mut Ui, it: &Item) -> Option<Act> {
+        ui.add_space(10.0);
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width().min(620.0), 128.0), Sense::click());
+        let r = press(ui, r, &format!("Top result: {}, {}", it.title, it.subtitle));
+        let near = hot(ui, &r, r.hovered());
+        ui.painter().rect_filled(rect, 10.0, lift().lerp_to_gamma(hover(), near));
+        self.art.paint(ui, it.thumb.as_deref(), Rect::from_center_size(rect.left_center() + vec2(64.0, 0.0), vec2(96.0, 96.0)), it.round);
+        let (at, song) = (rect.left_center() + vec2(132.0, 0.0), it.song());
+        let room = rect.width() - 132.0 - if song.is_some() { 84.0 } else { 20.0 };
+        line(ui, at - vec2(0.0, 32.0), "Top result", body(12.0), dim(), room);
+        line(ui, at - vec2(0.0, 6.0), &it.title, bold(24.0), paper(), room);
+        line(ui, at + vec2(0.0, 22.0), &it.subtitle, body(14.0), dim(), room);
+        if song.is_some() {
+            let spot = rect.right_center() - vec2(46.0, 0.0);
+            ui.painter().circle_filled(spot, 22.0 + near, paper());
+            draw(ui, spot, sign::PLAY, 20.0, ink());
+        }
+        if r.clicked() { song.map(|s| Act::Play(vec![s], 0)).or_else(|| open(it)) } else { None }
     }
 
     /// A song (or a place) on one line. True when it's clicked; its menu answers through `act`.
@@ -493,7 +525,7 @@ impl App {
 
     fn together_panel(&mut self, ui: &mut Ui) {
         use session::Role::*;
-        ui.label(RichText::new("Listen together").font(bold(20.0)));
+        if panel_title(ui, "Listen together") { self.side = None }
         ScrollArea::vertical().id_salt("together").auto_shrink(false).show(ui, |ui| {
             let small = |ui: &mut Ui, text: &str| { ui.label(RichText::new(text).size(13.0).color(dim())); };
             let heading = |ui: &mut Ui, text: &str| { ui.add_space(12.0); ui.label(RichText::new(text).font(bold(14.0))); };
@@ -533,6 +565,9 @@ impl App {
                         if ui.checkbox(&mut approve, "Ask before letting people in").changed() { self.session.set_approve(approve); self.saved.approve = approve; self.keep() }
                         small(ui, if approve { "You choose who joins, even if the link gets around." } else { "Anyone with the link joins right away." });
                     }
+                    // while the connection is away, these would go nowhere
+                    ui.scope(|ui| {
+                    if self.session.status.is_some() { ui.disable() }
                     if !self.session.waiting.is_empty() { heading(ui, "Wants to join") }
                     for p in &self.session.waiting {
                         ui.add(egui::Label::new(&p.name).truncate());
@@ -548,6 +583,7 @@ impl App {
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(&p.name).truncate()));
                         }));
                     }
+                    });
                     ui.add_space(12.0);
                     if pill(ui, "End session", false) { self.session.leave() }
                 }
@@ -576,9 +612,9 @@ impl App {
 
     fn is_now(&self, s: &Song) -> bool { self.queue.get(self.at).is_some_and(|q| q.id == s.id) }
 
-    fn queue_list(&self, ui: &mut Ui) -> Option<Act> {
+    fn queue_list(&mut self, ui: &mut Ui) -> Option<Act> {
         let (mut act, mut menu) = (None, None);
-        ui.label(RichText::new("Up next").font(bold(20.0)));
+        if panel_title(ui, "Queue") { self.side = None }
         ScrollArea::vertical().id_salt("queue").auto_shrink(false).show(ui, |ui| for (i, s) in self.queue.iter().enumerate() {
             let row = Row { number: Some(i + 1), title: &s.title, sub: &s.artist, thumb: s.thumb.as_deref(), round: false, now: i == self.at, song: None };
             if self.row(ui, ui.available_width(), row, &mut menu) { act = Some(Act::Jump(i)) }
@@ -624,7 +660,7 @@ impl App {
             for (i, (name, on)) in [("Romanize", &mut self.saved.romanize), ("Translate", &mut self.saved.translate)].into_iter().enumerate() {
                 let (fill, ink) = if *on { (Color32::from_white_alpha(225), Color32::BLACK) } else { (Color32::from_white_alpha(26), Color32::WHITE) };
                 let r = ui.add(egui::Button::selectable(*on, RichText::new(name).font(bold(13.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand);
-                if r.on_hover_text("Sends the lyrics to Google Translate").clicked() {
+                if r.on_hover_text(["Sends the lyrics to Google Translate", "Sends the lyrics to Unison and Google Translate"][i]).clicked() {
                     *on = !*on;
                     self.unsaved.get_or_insert_with(std::time::Instant::now);
                     self.extra_pressed = *on;
@@ -723,9 +759,11 @@ impl App {
         let (sub, color) = match &self.error { Some(e) => (e, paper()), None => (&song.artist, dim) };
         line(ui, left.left_center() + vec2(64.0, -10.0), &song.title, bold(15.0), paper(), wing - 146.0);
         line(ui, left.left_center() + vec2(64.0, 11.0), sub, body(13.0), color, wing - 146.0);
+        // like and download stay beside the name, however wide the window is
+        let named = one_line(ui, &song.title, bold(15.0), paper(), wing - 146.0).size().x.max(one_line(ui, sub, body(13.0), color, wing - 146.0).size().x);
         ui.interact(left, ui.scope_id().with("now"), Sense::hover()).on_hover_text(format!("{}\n{sub}", song.title));
 
-        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(pos2(left.right() - 76.0, left.top()), left.max)).layout(Layout::left_to_right(Align::Center)), |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(pos2(left.left() + 64.0 + named + 10.0, left.top()), vec2(68.0, left.height()))).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let liked = self.saved.likes.contains(&song.id);
             if icon(ui, if liked { sign::HEART_FILL } else { sign::HEART }, if liked { "Unlike" } else { "Like" }, true, false) { act = Some(Act::Like) }
@@ -740,7 +778,7 @@ impl App {
             if icon(ui, sign::SHUFFLE, "Shuffle what's next", self.at + 1 < self.queue.len(), false) { act = Some(Act::Shuffle) }
             if icon(ui, sign::PREVIOUS, "Previous", true, false) { act = Some(Act::Back) }
             let (rect, r) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
-            if self.loading { egui::Spinner::new().paint_at(ui, rect.shrink(9.0)) } else {
+            if self.loading || self.player.waiting() { egui::Spinner::new().paint_at(ui, rect.shrink(9.0)) } else {
                 let playing = self.player.playing();
                 let r = press(ui, r, if playing { "Pause" } else { "Play" });
                 ui.painter().circle_filled(rect.center(), 22.0, paper().lerp_to_gamma(tone(215, 50), hot(ui, &r, r.hovered())));
@@ -769,7 +807,7 @@ impl App {
                 self.keep();
             }
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("{} / {}", time(at), time(length))).monospace().size(12.0).color(dim));
+            if wing >= 310.0 { ui.label(RichText::new(format!("{} / {}", time(at), time(length))).monospace().size(12.0).color(dim)); }
         });
         act
     }
@@ -795,6 +833,9 @@ fn slider(ui: &mut Ui, value: &mut f32, max: f32, width: f32, enabled: bool) -> 
         r
     }).inner
 }
+
+/// The width of the queue and of Listen together.
+const PANEL: f32 = 320.0;
 
 /// Room the window's three buttons take at the top right.
 const BUTTONS: f32 = 138.0;
@@ -862,24 +903,52 @@ fn nav(ui: &mut Ui, name: &str, sign: char, on: bool) -> Response {
     let r = press(ui, r, name);
     let (near, lit) = (hot(ui, &r, on || r.hovered()), glide(ui.ctx(), r.id.with("lit"), on, 0.25));
     let color = dim().lerp_to_gamma(paper(), near);
-    if lit > 0.0 { ui.painter().rect_filled(Rect::from_center_size(rect.left_center(), vec2(3.0, 18.0 * lit)), 1.5, paper()); }
+    if near > 0.0 { ui.painter().rect_filled(rect, 10.0, lift().lerp_to_gamma(hover(), lit).gamma_multiply(near)); }
     draw(ui, rect.left_center() + vec2(22.0, 0.0), sign, 20.0, color);
+    if rect.width() < 120.0 { return r.on_hover_text(name) }
     line(ui, rect.left_center() + vec2(42.0, 0.0), name, if on { bold(15.0) } else { body(15.0) }, color, rect.width() - 46.0);
     r
 }
 
+/// A side panel's name, and the way to close it. True when it's to close.
+fn panel_title(ui: &mut Ui, name: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(name).font(bold(20.0)));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| icon(ui, sign::RIGHT, "Close this panel", true, false)).inner
+    }).inner
+}
+
 /// The top of the library: the account's own lists, or what signing in brings.
-fn library(ui: &mut Ui) -> Option<Act> {
+fn library(ui: &mut Ui, saved: usize) -> Option<Act> {
     let mut act = None;
     ui.label(RichText::new("Library").font(bold(32.0)));
-    if !account::signed_in() {
-        ui.label(RichText::new("Your liked songs, playlists and history live in your YouTube account.").color(dim()));
-        if pill(ui, "Sign in with Google", true) { act = Some(Act::SignIn) }
-        ui.add_space(12.0);
-    }
-    let page = |id: &str| Place::Browse(id.into(), None);
-    for (name, sign, place, mine) in [("Liked songs", sign::HEART, page("VLLM"), true), ("History", sign::HISTORY, page("FEmusic_history"), true), ("Downloads", sign::DOWNLOAD, Place::Downloads, false)] {
-        if (!mine || account::signed_in()) && nav(ui, name, sign, false).clicked() { act = Some(Act::Open(place)) }
+    ui.add_space(8.0);
+    let page = |id: &str| Act::Open(Place::Browse(id.into(), None));
+    let downloads = match saved { 0 => "Play without internet".into(), 1 => "1 song".into(), n => format!("{n} songs") };
+    let kept = ("Downloads", downloads, sign::DOWNLOAD, Act::Open(Place::Downloads));
+    let tiles = if account::signed_in() {
+        vec![("Liked songs", "From your account".into(), sign::HEART_FILL, page("VLLM")), ("History", "What you played".into(), sign::HISTORY, page("FEmusic_history")), kept]
+    } else {
+        vec![("Sign in with Google", "For your likes, playlists and history".into(), sign::PERSON, Act::SignIn), kept]
+    };
+    let columns = ((ui.available_width() / 250.0) as usize).clamp(1, 3);
+    let width = ((ui.available_width() + 12.0) / columns as f32 - 12.0).min(380.0);
+    let mut tiles = tiles.into_iter().peekable();
+    while tiles.peek().is_some() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            for (name, about, sign, what) in tiles.by_ref().take(columns) {
+                let (rect, r) = ui.allocate_exact_size(vec2(width, 76.0), Sense::click());
+                let r = press(ui, r, &format!("{name}, {about}"));
+                ui.painter().rect_filled(rect, 10.0, lift().lerp_to_gamma(hover(), hot(ui, &r, r.hovered())));
+                let badge = Rect::from_center_size(rect.left_center() + vec2(38.0, 0.0), vec2(48.0, 48.0));
+                ui.painter().rect_filled(badge, 8.0, rule());
+                draw(ui, badge.center(), sign, 22.0, paper());
+                line(ui, rect.left_center() + vec2(76.0, -10.0), name, bold(15.0), paper(), width - 88.0);
+                line(ui, rect.left_center() + vec2(76.0, 11.0), &about, body(13.0), dim(), width - 88.0);
+                if r.clicked() { act = Some(what) }
+            }
+        });
     }
     ui.add_space(12.0);
     act

@@ -607,13 +607,12 @@ fun LyricsView(n: Now, c: MediaController) {
                     )
                 }
                 item {
-                    // Unison asks apps to credit it with a link to the song's page there
-                    val unison = l.source.startsWith("Unison")
-                    Text(
-                        "Lyrics from ${l.source}",
-                        Modifier.padding(top = 16.dp).clickable(enabled = unison) { uri.openUri("https://unison.betterlyrics.org/song/$videoId") },
-                        color = Dim, style = Numeral.copy(textDecoration = if (unison) androidx.compose.ui.text.style.TextDecoration.Underline else null),
-                    )
+                    Column(Modifier.padding(top = 10.dp)) {
+                        l.credit.forEach { (text, link) ->
+                            Text(text, Modifier.clickable { uri.openUri(link) }.padding(vertical = 6.dp), color = Dim,
+                                style = Numeral.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))
+                        }
+                    }
                 }
             }
         }

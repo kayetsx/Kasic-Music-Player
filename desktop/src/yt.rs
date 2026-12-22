@@ -1,5 +1,5 @@
 //! YouTube Music, signed in when [account] is: pages, search, song radio and the audio itself. Ported from the Android app's InnerTube.kt.
-use crate::account;
+use crate::{account, player::Sound, stream::Pieces};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::{LazyLock, Mutex}, thread, time::Duration};
 
@@ -171,8 +171,21 @@ pub fn visitor(fresh: bool) -> Res<String> {
     Ok(v)
 }
 
+/// Songs longer than this play while they load.
+const LONG: Duration = Duration::from_secs(15 * 60);
+
+/// A song to play now, and its length.
+pub fn sound(id: &str) -> Res<(Sound, Duration)> {
+    // a visitor id can go stale: one more try with a new one
+    let ask = |fresh| visitor(fresh).and_then(|v| links(id, &v));
+    let (_, master, length) = ask(false).or_else(|_| ask(true))?;
+    if length > LONG && let Some(master) = master && let Ok(list) = hls(&master) {
+        return Ok((Sound::Long(std::sync::Arc::new(Pieces::new(list))), length));
+    }
+    audio(id).map(|(data, length)| (Sound::Whole(data.into()), length))
+}
+
 /// A whole song (AAC) and its length.
-/// shortcut: the whole file is loaded before it plays (~4 MB, about a second); stream it if hour-long mixes feel slow
 pub fn audio(id: &str) -> Res<(Vec<u8>, Duration)> {
     // a visitor id can go stale: one more try with a new one
     audio_as(id, &visitor(false)?).or_else(|_| audio_as(id, &visitor(true)?))
@@ -208,18 +221,31 @@ fn fetch(url: &str) -> Res<Vec<u8>> {
         .map_err(|e| if matches!(e, ureq::Error::BodyExceedsLimit(_)) { "This one is too long for Kasic to load.".into() } else { plain(e) })
 }
 
-/// A song from its HLS list: many short AAC pieces, joined.
-pub fn pieces(master: &str) -> Res<Vec<u8>> {
+/// The pieces of an HLS list: how long each is, and where.
+pub fn hls(master: &str) -> Res<Vec<(Duration, String)>> {
     let list = |url: &str| HTTP.get(url).header("User-Agent", VISION).call().and_then(|mut r| r.body_mut().read_to_string()).map_err(plain);
     let master = list(master)?;
     // 234 is the 128 kbit/s sound
     let audio = master.lines().find(|l| l.contains("TYPE=AUDIO") && l.contains("GROUP-ID=\"234\"")).and_then(|l| l.split("URI=\"").nth(1)?.split('"').next()).ok_or("YouTube sent no audio Kasic can play for this song.")?;
     let list = list(audio)?;
-    let urls: Vec<&str> = list.lines().filter(|l| l.starts_with("https://")).collect();
+    let mut long = Duration::ZERO;
+    let mut all = vec![];
+    for l in list.lines() {
+        if let Some(s) = l.strip_prefix("#EXTINF:") { long = s.split(',').next().and_then(|s| Duration::try_from_secs_f64(s.parse().ok()?).ok()).unwrap_or_default() }
+        else if l.starts_with("https://") { all.push((long, l.into())) }
+    }
+    Ok(all)
+}
+
+pub fn piece(url: &str) -> Res<Vec<u8>> { fetch(url).map(|p| without_tag(&p).to_vec()) }
+
+/// A whole song from its pieces.
+pub fn pieces(master: &str) -> Res<Vec<u8>> {
+    let urls = hls(master)?;
     let mut song = vec![];
     for four in urls.chunks(4) {
-        let parts: Vec<Res<Vec<u8>>> = thread::scope(|s| four.iter().map(|u| s.spawn(|| fetch(u))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap_or_else(|_| Err("A piece of the song was lost.".into()))).collect());
-        for p in parts { song.extend_from_slice(without_tag(&p?)) }
+        let parts: Vec<Res<Vec<u8>>> = thread::scope(|s| four.iter().map(|(_, u)| s.spawn(|| piece(u))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap_or_else(|_| Err("A piece of the song was lost.".into()))).collect());
+        for p in parts { song.extend_from_slice(&p?) }
         if song.len() as u64 > MAX_AUDIO { return Err("This one is too long for Kasic to load.".into()) }
     }
     if song.is_empty() { Err("YouTube sent no audio Kasic can play for this song.".into()) } else { Ok(song) }

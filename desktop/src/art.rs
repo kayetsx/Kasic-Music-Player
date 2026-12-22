@@ -2,7 +2,7 @@ use crate::yt;
 use eframe::egui::{self, ColorImage, Rect, TextureHandle, pos2, vec2};
 use std::{cell::RefCell, collections::HashMap, sync::{Arc, Mutex, mpsc}, thread};
 
-const KEEP: usize = 500;
+const KEEP: usize = 200;
 const BLUR: &str = "blur ";
 
 pub struct Art {
@@ -38,9 +38,12 @@ impl Art {
         None
     }
 
-    /// Fills an area with the cover, blurred and dark enough for white text.
+    /// Covers that didn't come may be asked for again.
+    pub fn retry(&self) { self.cache.borrow_mut().retain(|_, t| t.is_some()) }
+
     pub fn blurred(&self, url: &str) -> Option<TextureHandle> { self.texture(format!("{BLUR}{}", yt::sized(url, 120))) }
 
+    /// Fills an area with the cover, blurred and dark enough for white text.
     pub fn backdrop(&self, ui: &egui::Ui, url: &str, rect: Rect) {
         let Some(tex) = self.blurred(url) else { return };
         let side = rect.size().max_elem();
@@ -69,7 +72,13 @@ impl Art {
 fn load(url: &str) -> Option<ColorImage> {
     let blur = url.strip_prefix(BLUR);
     let bytes = yt::HTTP.get(blur.unwrap_or(url)).call().ok()?.body_mut().read_to_vec().ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    // a cover can come from someone in a session: a huge picture must not eat this PC's memory
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(4096), Some(4096), Some(96 << 20));
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let img = if img.width().max(img.height()) > 1280 { img.thumbnail(1280, 1280) } else { img }.into_rgba8();
     let img = if blur.is_some() {
         let mut soft = image::imageops::blur(&image::imageops::thumbnail(&img, 48, 48), 7.0);
         // the same calm brightness for a white cover and a black one, so white text always reads

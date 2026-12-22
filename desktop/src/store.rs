@@ -1,7 +1,7 @@
 //! What Kasic keeps on this PC, in %LOCALAPPDATA%\Kasic: settings, likes, downloads, and the sign-in, encrypted by Windows for this user.
 use crate::yt::Song;
 use serde_json::{Value, json};
-use std::{collections::{HashSet, VecDeque}, fs, path::PathBuf, ptr, time::Duration};
+use std::{collections::{HashSet, VecDeque}, fs, io::Write, path::PathBuf, ptr, time::Duration};
 use windows_sys::Win32::{Foundation::LocalFree, Globalization::GetUserDefaultLocaleName, Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData}};
 
 pub fn dir() -> PathBuf { PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Kasic") }
@@ -11,7 +11,11 @@ fn write(name: &str, data: &[u8]) -> std::io::Result<()> {
     let path = dir().join(name);
     fs::create_dir_all(path.parent().unwrap())?;
     let new = path.with_extension("new");
-    fs::write(&new, data)?;
+    let mut file = fs::File::create(&new)?;
+    file.write_all(data)?;
+    // on the disk before it takes the old one's place: a power cut would leave an empty file
+    file.sync_all()?;
+    drop(file);
     fs::rename(new, path)
 }
 
@@ -78,6 +82,10 @@ pub fn write_song(id: &str, data: &[u8]) -> Result<(), String> {
     let file = song_file(id).ok_or("This song can't be saved.")?;
     write(file.to_str().unwrap(), data).map_err(|e| format!("Couldn't save the song: {e}"))
 }
+
+/// shortcut: never cleaned up, a few KB a song; drop the oldest if the folder ever gets big
+pub fn read_extra(key: &str) -> Option<Vec<String>> { serde_json::from_slice(&fs::read(dir().join("lyrics").join(key)).ok()?).ok() }
+pub fn write_extra(key: &str, lines: &[String]) { let _ = write(&format!("lyrics/{key}"), json!(lines).to_string().as_bytes()); }
 
 pub fn save_account(cookies: &str) {
     if cookies.is_empty() { let _ = fs::remove_file(dir().join("account")); return }

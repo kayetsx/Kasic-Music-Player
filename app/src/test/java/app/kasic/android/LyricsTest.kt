@@ -1,6 +1,7 @@
 package app.kasic.android
 
 import org.junit.Assert.assertEquals
+import org.json.JSONObject
 import org.junit.Test
 
 class LyricsTest {
@@ -16,6 +17,13 @@ class LyricsTest {
         assertEquals("eñau", Lyrics.mainArtist("eñau & Ari Lesmana"))
         assertEquals("Mala Agatha", Lyrics.mainArtist("Mala Agatha, Seto Rawon"))
         assertEquals("Rex Orange County", Lyrics.mainArtist("Rex Orange County"))
+    }
+
+    @Test fun unisonIsCredited() {
+        val page = "Lyrics from Unison" to "https://unison.betterlyrics.org/song/other"
+        assertEquals(listOf(page, "submitted by Ann" to "https://unison.betterlyrics.org/curator/k1"),
+            Lyrics.unisonCredit(JSONObject("""{"videoId":"other","submitter":{"displayName":"Ann","keyId":"k1"}}"""), "mine"))
+        assertEquals(listOf("Lyrics from Unison" to "https://unison.betterlyrics.org/song/mine"), Lyrics.unisonCredit(JSONObject("{}"), "mine"))
     }
 
     @Test fun formats() {

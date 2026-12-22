@@ -1,16 +1,30 @@
-//! Plays one song from memory. rodio does the decoding and the sound output.
+//! Plays one song, from memory or while it loads. rodio does the decoding and the sound output.
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source, cpal::ErrorKind};
-use std::{io::Cursor, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}, thread, time::Duration};
+use crate::stream::Pieces;
+use std::{io::Cursor, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}}, thread, time::Duration};
+
+#[derive(Clone)]
+pub enum Sound { Whole(Arc<[u8]>), Long(Arc<Pieces>) }
 
 #[derive(Default)]
 pub struct Player {
     out: Option<MixerDeviceSink>,
     /// set from the sound thread when the output device is gone (headphones unplugged)
     lost: Arc<AtomicBool>,
-    song: Option<Arc<[u8]>>,
+    song: Option<Sound>,
     now: Option<Arc<rodio::Player>>,
+    /// a long song: where `now` started
+    from: Duration,
+    /// a long song's first piece is on its way
+    waiting: Arc<AtomicBool>,
+    /// tells a long song's loading to end
+    stop: Arc<AtomicBool>,
+    /// why a long song can't go on
+    trouble: Arc<Mutex<Option<String>>>,
     volume: f32,
 }
+
+impl Drop for Player { fn drop(&mut self) { self.halt() } }
 
 pub fn decode(song: Arc<[u8]>) -> Result<impl Source + Send + 'static, String> {
     let len = song.len() as u64;
@@ -19,13 +33,13 @@ pub fn decode(song: Arc<[u8]>) -> Result<impl Source + Send + 'static, String> {
 }
 
 impl Player {
-    pub fn load(&mut self, song: Vec<u8>) -> Result<(), String> {
-        self.song = Some(song.into());
-        self.begin(Duration::ZERO, true)
+    pub fn load(&mut self, song: Sound, at: Duration, playing: bool) -> Result<(), String> {
+        self.song = Some(song);
+        self.begin(at, playing)
     }
 
     fn begin(&mut self, at: Duration, playing: bool) -> Result<(), String> {
-        self.now = None;
+        self.halt();
         if self.lost.swap(false, Relaxed) { self.out = None }
         if self.out.is_none() {
             let lost = self.lost.clone();
@@ -38,31 +52,54 @@ impl Player {
         let now = rodio::Player::connect_new(self.out.as_ref().unwrap().mixer());
         now.set_volume(self.volume);
         if !playing { now.pause() }
-        now.append(decode(self.song.clone().ok_or("Nothing is loaded.")?)?);
-        self.now = Some(Arc::new(now));
-        if !at.is_zero() { self.seek(at) }
+        let now = Arc::new(now);
+        self.now = Some(now.clone());
+        match self.song.clone().ok_or("Nothing is loaded.")? {
+            Sound::Whole(data) => { now.append(decode(data)?); if !at.is_zero() { self.seek(at) } }
+            Sound::Long(pieces) => {
+                self.from = at;
+                self.waiting.store(true, Relaxed);
+                let (waiting, stop, trouble) = (self.waiting.clone(), self.stop.clone(), self.trouble.clone());
+                thread::spawn(move || match pieces.open(at, stop, trouble.clone()) {
+                    Ok(sound) => { now.append(sound); waiting.store(false, Relaxed) }
+                    // still `waiting`, so the song doesn't count as finished before recover() tells
+                    Err(e) => *trouble.lock().unwrap() = Some(e),
+                });
+            }
+        }
         Ok(())
     }
 
-    /// Moves to a new output device after the old one went away.
+    /// Lets go of what plays now. New flags for the next: the old song's threads keep theirs.
+    fn halt(&mut self) {
+        self.stop.store(true, Relaxed);
+        (self.now, self.from) = (None, Duration::ZERO);
+        (self.stop, self.waiting, self.trouble) = Default::default();
+    }
+
+    /// Moves to a new output device after the old one went away, and tells when a long song can't go on; `position` stays where it was.
     pub fn recover(&mut self) -> Result<(), String> {
+        let trouble = self.trouble.lock().unwrap().take();
+        if let Some(e) = trouble { let at = self.position(); self.stop(); self.from = at; return Err(e) }
         if !self.lost.load(Relaxed) || self.now.is_none() { return Ok(()) }
         let (at, playing) = (self.position(), self.playing());
         self.begin(at, playing)
     }
 
-    pub fn stop(&mut self) { self.now = None; self.song = None }
+    pub fn stop(&mut self) { self.halt(); self.song = None }
+    pub fn waiting(&self) -> bool { self.waiting.load(Relaxed) }
     pub fn loaded(&self) -> bool { self.song.is_some() }
-    pub fn finished(&self) -> bool { self.now.as_ref().is_some_and(|p| p.empty()) }
-    pub fn playing(&self) -> bool { self.now.as_ref().is_some_and(|p| !p.is_paused() && !p.empty()) }
-    pub fn position(&self) -> Duration { self.now.as_ref().map(|p| p.get_pos()).unwrap_or_default() }
+    pub fn finished(&self) -> bool { !self.waiting() && self.now.as_ref().is_some_and(|p| p.empty()) }
+    pub fn playing(&self) -> bool { self.now.as_ref().is_some_and(|p| !p.is_paused() && (self.waiting() || !p.empty())) }
+    pub fn position(&self) -> Duration { self.from + self.now.as_ref().map(|p| p.get_pos()).unwrap_or_default() }
 
     pub fn restart(&mut self) -> Result<(), String> { self.begin(Duration::ZERO, true) }
 
     /// Play or pause; from the top when the song is over or lost its output.
     pub fn toggle(&mut self) -> Result<(), String> {
+        let over = self.finished();
         match &self.now {
-            Some(p) if p.empty() => self.begin(Duration::ZERO, true)?,
+            Some(_) if over => self.begin(Duration::ZERO, true)?,
             Some(p) if p.is_paused() => p.play(),
             Some(p) => p.pause(),
             None => self.begin(Duration::ZERO, true)?,
@@ -72,6 +109,7 @@ impl Player {
 
     pub fn seek(&mut self, to: Duration) {
         let Some(p) = self.now.clone() else { return };
+        if let Some(Sound::Long(_)) = self.song { let _ = self.begin(to, !p.is_paused()); return }
         // waits for the sound thread, so never on the window's own thread
         thread::spawn(move || p.try_seek(to));
     }

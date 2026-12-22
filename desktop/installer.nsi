@@ -97,6 +97,7 @@ Section "Uninstall"
   ; the sign-in never stays behind; downloads and settings only go when asked
   Delete "$LOCALAPPDATA\Kasic\account"
   RMDir /r "$LOCALAPPDATA\Kasic\webview"
+  RMDir /r "$LOCALAPPDATA\Kasic\lyrics"
   ${If} ${FileExists} "$LOCALAPPDATA\Kasic\settings.json"
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete your downloaded songs and settings?" /SD IDNO IDNO Keep
     Delete "$LOCALAPPDATA\Kasic\downloads\*.audio"

@@ -10,13 +10,14 @@ import kotlin.math.abs
 /** One lyric line; [ms] is when it starts, or -1 when the lyrics have no timing. */
 data class LyricLine(val ms: Long, val text: String)
 
-data class SongLyrics(val lines: List<LyricLine>, val source: String) {
+/** [credit]: what to show under the lyrics, with links. */
+data class SongLyrics(val lines: List<LyricLine>, val credit: List<Pair<String, String>>) {
     val synced get() = lines.firstOrNull()?.ms?.let { it >= 0 } == true
 }
 
 /**
  * Lyrics from open sources any app may ask, best first:
- * Unison (community, by video id), LRCLIB (by bare title, length within 3 s), then YouTube Music's own Lyrics tab.
+ * Unison (community, by video id, then by name), LRCLIB (by bare title, length within 3 s), then YouTube Music's own Lyrics tab.
  */
 object Lyrics {
     internal val http = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
@@ -40,18 +41,31 @@ object Lyrics {
     // --- Unison (unison.betterlyrics.org): asks every app to credit it ---
 
     private fun unison(videoId: String, title: String, artist: String, durationMs: Long): SongLyrics? {
-        val url = "https://unison.betterlyrics.org/lyrics".toHttpUrl().newBuilder()
-            .addQueryParameter("v", videoId).addQueryParameter("song", title).addQueryParameter("artist", artist)
-            .addQueryParameter("duration", (durationMs / 1000).toString()).build()
-        val data = get(url.toString())?.let { JSONObject(it).optJSONObject("data") } ?: return null
-        val text = data.optString("lyrics").ifBlank { return null }
+        fun ask(vararg query: Pair<String, String>): JSONObject? {
+            val url = "https://unison.betterlyrics.org/lyrics".toHttpUrl().newBuilder().apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+            return get(url.toString())?.let { JSONObject(it).optJSONObject("data") }?.takeIf { it.optString("lyrics").isNotBlank() }
+        }
+        // with an id it ignores the names, so a song known under another video needs a second look
+        val (song, by) = bareTitle(title) to mainArtist(artist)
+        val data = ask("v" to videoId)
+            ?: (if (song.isBlank() || by.isBlank() || durationMs <= 0) null else ask("song" to song, "artist" to by, "duration" to (durationMs / 1000).toString())) ?: return null
+        val text = data.optString("lyrics")
         val lines = when (data.optString("format")) {
             "ttml" -> parseTtml(text)
             "lrc" -> parseLrc(text)
             else -> text.lines().map { LyricLine(-1, it) }
         }
-        return lines.takeIf { it.isNotEmpty() }?.let { SongLyrics(it, "Unison (unison.betterlyrics.org)") }
+        return lines.takeIf { it.isNotEmpty() }?.let { SongLyrics(it, unisonCredit(data, videoId)) }
     }
+
+    /** Unison asks apps to name and link both the song's page and whoever submitted it. */
+    internal fun unisonCredit(data: JSONObject, videoId: String) = listOfNotNull(
+        "Lyrics from Unison" to "https://unison.betterlyrics.org/song/${data.optString("videoId").ifEmpty { videoId }}",
+        data.optJSONObject("submitter")?.let { s ->
+            val name = s.optString("displayName"); val key = s.optString("keyId")
+            if (name.isEmpty() || key.isEmpty()) null else "submitted by $name" to "https://unison.betterlyrics.org/curator/$key"
+        },
+    )
 
     // --- LRCLIB (lrclib.net) ---
 
@@ -68,13 +82,13 @@ object Lyrics {
         val best = close.firstOrNull(hasSynced) ?: close.firstOrNull() ?: all.firstOrNull(hasSynced) ?: return null
         val lines = if (hasSynced(best)) parseLrc(best.optString("syncedLyrics"))
         else best.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }?.lines()?.map { LyricLine(-1, it) } ?: return null
-        return lines.takeIf { it.isNotEmpty() }?.let { SongLyrics(it, "LRCLIB") }
+        return lines.takeIf { it.isNotEmpty() }?.let { SongLyrics(it, listOf("Lyrics from LRCLIB" to "https://lrclib.net")) }
     }
 
     // --- YouTube Music's own Lyrics tab: words only ---
 
     private fun youtube(videoId: String): SongLyrics? =
-        InnerTube.lyrics(videoId)?.let { text -> SongLyrics(text.lines().map { LyricLine(-1, it) }, "YouTube Music") }
+        InnerTube.lyrics(videoId)?.let { text -> SongLyrics(text.lines().map { LyricLine(-1, it) }, listOf("Lyrics from YouTube Music" to "https://music.youtube.com/watch?v=$videoId")) }
 
     private fun get(url: String): String? {
         val req = okhttp3.Request.Builder().url(url).header("User-Agent", AGENT).build()

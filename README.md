@@ -1,6 +1,6 @@
 # Kasic
 
-A free, black-and-white music player for Android that plays YouTube Music. Search, play, sing along with synced lyrics and keep songs on your phone. No ads, no clutter: the album covers are the only colour.
+A free, black-and-white music player for Windows and Android that plays YouTube Music. Search, play, sing along with synced lyrics and keep songs offline. No ads, no clutter: the album covers are the only colour.
 
 **Website:** [kasic.kaye.my.id](https://kasic.kaye.my.id) · **Download:** [latest release](https://github.com/kayetsx/Kasic-Music-Player/releases/latest)
 
@@ -11,8 +11,14 @@ A free, black-and-white music player for Android that plays YouTube Music. Searc
   <img src="https://kasic.kaye.my.id/img/lyrics.webp" width="200" alt="Lyrics">
   <img src="https://kasic.kaye.my.id/img/together_host.webp" width="200" alt="Listen together">
 </p>
+<p>
+  <img src="https://kasic.kaye.my.id/img/pc_home.webp" width="500" alt="Home on Windows">
+  <img src="https://kasic.kaye.my.id/img/pc_lyrics.webp" width="500" alt="Romanized lyrics on Windows">
+</p>
 
 ## Features
+
+This is the Android app. What the Windows app does, and how to build it, is in [desktop/README.md](desktop/README.md).
 
 - **Search** songs, artists, albums and playlists, with filters, suggestions and recent searches
 - **Explore** new releases, charts, moods and genres
@@ -28,7 +34,9 @@ A free, black-and-white music player for Android that plays YouTube Music. Searc
 
 ## Install
 
-Kasic isn't on the Play Store. Download the APK from [Releases](https://github.com/kayetsx/Kasic-Music-Player/releases/latest) on your phone, open it, and allow installs from your browser if Android asks. Needs Android 8.0 or newer.
+**Windows** 10 or later, 64-bit: get the setup file from [Releases](https://github.com/kayetsx/Kasic-Music-Player/releases/latest) and open it. Windows may warn about an app it doesn't know: More info, then Run anyway.
+
+**Android**: Kasic isn't on the Play Store. Download the APK from [Releases](https://github.com/kayetsx/Kasic-Music-Player/releases/latest) on your phone, open it, and allow installs from your browser if Android asks. Needs Android 8.0 or newer.
 
 From a computer, with USB debugging on:
 

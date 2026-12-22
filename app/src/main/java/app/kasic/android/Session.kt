@@ -214,6 +214,8 @@ object Session {
                 sentQueue = emptyList() // after coming back, send everything again
                 comeBack = if (role == Role.GUEST) "$joinUrl&ticket=${m.optString("ticket")}"
                     else m.optString("secret").ifEmpty { null }?.let { "$RELAY?role=host&resume=$token&secret=$it" }
+                // switched while the connection was away: the relay still has the old answer
+                if (role == Role.HOST) setApproval(approve)
             }
             "waiting" -> { code = null; waitingRoom = true; status = null; tries = 0; comeBack = joinUrl }
             "pong" -> {
@@ -230,6 +232,7 @@ object Session {
             "state" -> if (role == Role.GUEST && !waitingRoom) follow(m)
             "add" -> if (role == Role.HOST) m.optJSONObject("item")?.let(::item)?.let { item ->
                 val p = player ?: return
+                if (p.mediaItemCount >= MAX_QUEUE) return // enough songs for a day: nobody can fill this phone's memory
                 if (p.mediaItemCount == 0) { p.setMediaItem(item); p.prepare(); p.play() }
                 else p.addMediaItem(if (m.optBoolean("next")) p.currentMediaItemIndex + 1 else p.mediaItemCount, item)
                 // the host may be on another screen or have the app closed: say it where they'll see it
@@ -317,6 +320,7 @@ object Session {
     private val art = Regex("""https://(i\.ytimg\.com|yt3\.ggpht\.com|(yt3|lh[3-6])\.googleusercontent\.com)/[^\s\\]*""")
     private const val DRIFT_MS = 400
     private const val BLOCK = 100
+    private const val MAX_QUEUE = 500
     private val watch = Regex("""https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}""")
     private val token = Regex("""(?:^|[#/=])([A-Za-z0-9_-]{22})$""")
     fun isWatchUrl(url: String) = watch.matches(url)

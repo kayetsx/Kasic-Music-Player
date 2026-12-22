@@ -6,7 +6,7 @@ Home, Explore, search, albums, playlists and artists; a queue that goes on with 
 - **Sign in** (optional) with Google's own page, for your playlists, liked songs and history. The sign-in stays on this PC, encrypted by Windows for your user.
 - **Downloads** play without internet.
 - **Listen together** with friends on PC or phone: start a session, or paste an invite.
-- **Romanize** and **Translate** in the lyrics add lines in Latin letters or in Windows' language. They send the lyrics to Google Translate, and only while switched on.
+- **Romanize** and **Translate** in the lyrics add lines in Latin letters or in Windows' language. Latin letters are made on this PC, also offline. Translations come from [Unison](https://unison.betterlyrics.org) when it has them, the rest from Google Translate. The lyrics are sent there only while Translate is on, and the answer is kept on this PC, so a song is asked for once.
 
 Settings, likes and downloads are in `%LOCALAPPDATA%\Kasic`.
 
@@ -18,6 +18,8 @@ Settings, likes and downloads are in `%LOCALAPPDATA%\Kasic`.
 | Alt + ← / → | back or forward |
 | F5 | reload the page |
 | Esc | close the lyrics |
+
+The keyboard's media keys work too, and Windows shows the song beside the volume and on the lock screen.
 
 Right-click a song, or use its ··· button, for Play next, Add to queue and Download.
 
@@ -36,5 +38,7 @@ Without the Windows SDK, use Rust's own linker: `rustup override set stable-x86_
 `src/yt.rs` talks to YouTube Music, `src/lyrics.rs` finds lyrics, `src/player.rs` plays, `src/art.rs` loads covers, `src/account.rs` and `src/signin.rs` handle the Google sign-in, `src/session.rs` is Listen together, `src/store.rs` keeps files on this PC, `src/ui.rs` draws the window and `src/main.rs` ties them together.
 
 Lyrics come from [Unison](https://unison.betterlyrics.org) (word by word, credited under each song as it asks), LRCLIB or YouTube Music.
+
+Latin letters come from [lyric-romanizer](https://github.com/thedavidweng/lyric-romanizer) (MIT) and the libraries it brings together, with kuromoji's Japanese dictionary (Apache-2.0, see `assets/romanizer/dict/NOTICE.md`). It is JavaScript and runs in a hidden page: `src/romanizer.rs`. Its source is in `romanizer/`; after a change there, run `npm install`, `npm test` and `npm run build` in that folder.
 
 Icons: [Phosphor Icons](https://phosphoricons.com) (MIT), packed as a font in `assets/icons.ttf`. GPL-3.0, like the Android app.

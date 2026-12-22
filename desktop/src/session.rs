@@ -16,7 +16,7 @@ const DRIFT: f64 = 0.4;
 macro_rules! re { ($name:ident, $re:expr) => { static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($re).unwrap()); } }
 re!(WATCH, r"^https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})$");
 // exact hosts: other googleusercontent.com names serve files anyone can upload
-re!(ART, r"^https://(i\.ytimg\.com|yt3\.ggpht\.com|(yt3|lh[3-6])\.googleusercontent\.com)/[^\s\\]*$");
+re!(ART, r"^https://(i\.ytimg\.com|yt3\.ggpht\.com|(yt3|lh[3-6])\.googleusercontent\.com)/[!-\[\]-~]{0,300}$");
 re!(TOKEN, r"(?:^|[#/=])([A-Za-z0-9_-]{22})$");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,6 +143,8 @@ impl Session {
                 self.come_back = if self.role == Some(Role::Guest) { m["ticket"].as_str().map(|t| format!("{}&ticket={t}", self.join_url)) }
                     else { m["secret"].as_str().map(|s| format!("{RELAY}?role=host&resume={token}&secret={s}")) };
                 self.code = Some(token);
+                // changed while the connection was away: the relay still has the old answer
+                if self.role == Some(Role::Host) { self.set_approve(self.approve) }
             }
             "waiting" => (self.code, self.waiting_room, self.status, self.tries, self.come_back) = (None, true, None, 0, Some(self.join_url.clone())),
             "roster" => {
@@ -201,12 +203,19 @@ fn changed(last: Now, now: Now) -> bool {
 /// Whether a guest is far enough from the host to jump.
 pub fn drifted(mine: f64, host: f64) -> bool { (mine - host).abs() > DRIFT }
 
-fn item(s: &Song) -> Value { json!({"url": format!("https://www.youtube.com/watch?v={}", s.id), "title": s.title, "artist": s.artist, "thumb": s.thumb.as_deref().unwrap_or("")}) }
+/// At most 300 bytes and no control characters, so a full block of songs always fits the relay's 256 KiB.
+fn short(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().filter(|c| !c.is_control()) { if out.len() + c.len_utf8() > 300 { break } out.push(c) }
+    out
+}
+
+fn item(s: &Song) -> Value { json!({"url": format!("https://www.youtube.com/watch?v={}", s.id), "title": short(&s.title), "artist": short(&s.artist), "thumb": s.thumb.as_deref().filter(|t| ART.is_match(t)).unwrap_or("")}) }
 
 /// A song from another person: only a YouTube watch link plays, and art only from YouTube's image hosts,
 /// so nobody can make this PC call a server of their choosing.
 fn song(o: &Value) -> Option<Song> {
-    let words = |k: &str| o[k].as_str().unwrap_or("").chars().take(300).collect::<String>();
+    let words = |k: &str| short(o[k].as_str().unwrap_or(""));
     Some(Song { id: WATCH.captures(o["url"].as_str()?)?[1].into(), title: words("title"), artist: words("artist"), thumb: o["thumb"].as_str().filter(|t| ART.is_match(t)).map(Into::into) })
 }
 
@@ -279,6 +288,12 @@ mod tests {
         for bad in ["https://evil.example/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&x=1", "file:///c:/x"] { assert!(s(bad, "").is_none()) }
         let mine = Song { id: "dQw4w9WgXcQ".into(), title: "t".into(), artist: "a".into(), thumb: None };
         assert_eq!(song(&item(&mine)), Some(mine));
+    }
+    #[test] fn a_full_block_fits_the_relay() {
+        let nasty = Song { id: "dQw4w9WgXcQ".into(), title: "\"\u{1}".repeat(400), artist: "😀".repeat(400), thumb: Some(format!("https://i.ytimg.com/{}", "\"".repeat(400))) };
+        assert!(serde_json::to_string(&vec![item(&nasty); BLOCK]).unwrap().len() < 200_000);
+        let back = song(&item(&nasty)).unwrap();
+        assert!(back.title.len() == 300 && back.artist.len() == 300 && back.thumb.is_none());
     }
     #[test] fn keeps_time() {
         let n = Now { index: 0, pos: 10.0, playing: true, at: 1000 };

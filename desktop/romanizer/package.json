@@ -1,0 +1,11 @@
+{
+  "name": "kasic-romanizer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs",
+    "build": "esbuild page.mjs --bundle --minify --charset=utf8 --platform=browser --alias:to-jyutping=./none.mjs --alias:node:module=./none.mjs --legal-comments=eof --outfile=../assets/romanizer/page.js"
+  },
+  "dependencies": { "lyric-romanizer": "0.3.1" },
+  "devDependencies": { "esbuild": "^0.28.0" }
+}

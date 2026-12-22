@@ -1,8 +1,8 @@
 //! Lyrics from open sources, best first: Unison, LRCLIB, then YouTube Music's own tab. Ported from the Android app's Lyrics.kt.
-use crate::yt::{self, HTTP, Song};
+use crate::{store, yt::{self, HTTP, Song}};
 use regex::Regex;
-use serde_json::Value;
-use std::{sync::LazyLock, time::Duration};
+use serde_json::{Value, json};
+use std::{hash::{DefaultHasher, Hash, Hasher}, sync::LazyLock, time::Duration};
 use windows_sys::Win32::Globalization::{NormalizationKC, NormalizeString};
 
 /// `at` is when the line starts; None when the lyrics have no timing.
@@ -52,32 +52,61 @@ pub fn fetch(song: &Song, length: Duration) -> Option<Lyrics> {
 #[derive(Clone, Copy, Debug)]
 pub enum Extra { Latin, Meaning }
 
-/// Each line in Latin letters, or in `lang`; empty where that adds nothing. From Google Translate, as Better Lyrics does.
-pub fn extra(lines: &[Line], what: Extra, lang: &str) -> Result<Vec<String>, String> {
-    let mut out = vec![String::new(); lines.len()];
+/// Each line in `lang`; empty where that adds nothing. Asked for once per song, then kept on this PC.
+pub fn meaning(lines: &[Line], lang: &str) -> Result<Vec<String>, String> {
+    let mut hash = DefaultHasher::new();
+    lang.hash(&mut hash);
+    for l in lines { l.text.hash(&mut hash) }
+    let key = format!("{:016x}", hash.finish());
+    if let Some(kept) = store::read_extra(&key).filter(|k| k.len() == lines.len()) { return Ok(kept) }
+    let (new, whole) = unison_meaning(lines, lang).map_or_else(|| google(lines, lang), |new| Ok((new, true)))?;
+    if whole && new.iter().any(|l| !l.is_empty()) { store::write_extra(&key, &new) }
+    Ok(new)
+}
+
+/// Whether romanizing adds anything.
+pub fn foreign_words(lines: &[Line]) -> bool { lines.iter().any(|l| l.text.chars().any(foreign)) }
+
+/// A letter that isn't Latin.
+fn foreign(c: char) -> bool { c.is_alphabetic() && !matches!(c, '\0'..='\u{24f}' | '\u{1e00}'..='\u{1eff}' | '\u{ff21}'..='\u{ff5a}') }
+
+fn unison_meaning(lines: &[Line], lang: &str) -> Option<Vec<String>> {
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    let reply: Value = HTTP.post("https://unison.betterlyrics.org/translate").header("User-Agent", "Kasic/0.1").send_json(json!({"lines": texts, "to": lang})).ok()?.body_mut().read_json().ok()?;
+    meanings(&reply, lines)
+}
+
+/// None when the answer doesn't have a line for each of ours.
+fn meanings(reply: &Value, lines: &[Line]) -> Option<Vec<String>> {
+    let new = reply["lines"].as_array().filter(|n| n.len() == lines.len())?;
+    Some(new.iter().map(|n| n["translation"].as_str().unwrap_or("").trim()).zip(lines).map(|(n, l)| if n.to_lowercase() == l.text.trim().to_lowercase() { "" } else { n }.into()).collect())
+}
+
+/// Also tells whether every line got its answer.
+fn google(lines: &[Line], lang: &str) -> Result<(Vec<String>, bool), String> {
+    let (mut out, mut whole) = (vec![String::new(); lines.len()], true);
     let full: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].text.trim().is_empty()).collect();
-    // line breaks get lost in Latin letters and bars in translations, so each is asked for in the way that works
-    let (part, between, at, column) = match what { Extra::Latin => ("rm", " |\n", '|', 3), Extra::Meaning => ("t", "\n", '\n', 0) };
     // it takes a few thousand letters at a time
     for some in full.chunks(40) {
-        let text = some.iter().map(|&i| lines[i].text.replace('|', " ")).collect::<Vec<_>>().join(between);
-        let reply: Value = HTTP.post("https://translate.googleapis.com/translate_a/single").query_pairs([("client", "gtx"), ("sl", "auto"), ("tl", lang), ("dt", part)])
+        let text = some.iter().map(|&i| lines[i].text.as_str()).collect::<Vec<_>>().join("\n");
+        let reply: Value = HTTP.post("https://translate.googleapis.com/translate_a/single").query_pairs([("client", "gtx"), ("sl", "auto"), ("tl", lang), ("dt", "t")])
             .send_form([("q", text)]).and_then(|mut r| r.body_mut().read_json()).map_err(|e| match e {
                 ureq::Error::StatusCode(429) => "Google Translate wants a break. Try again in a while",
                 _ => "Couldn't reach Google Translate",
             })?;
-        if matches!(what, Extra::Meaning) && reply[2] == lang { continue }
-        for (&i, new) in some.iter().zip(cut(&reply, column, at, some.len())) {
+        if reply[2] == lang { continue }
+        let Some(cut) = cut(&reply, some.len()) else { whole = false; continue };
+        for (&i, new) in some.iter().zip(cut) {
             if new.to_lowercase() != lines[i].text.trim().to_lowercase() { out[i] = new }
         }
     }
-    Ok(out)
+    Ok((out, whole))
 }
 
-/// Google's answer cut back into lines; nothing when the lines don't add up, rather than words under the wrong line.
-fn cut(reply: &Value, part: usize, at: char, count: usize) -> Vec<String> {
-    let all: String = reply[0].as_array().into_iter().flatten().filter_map(|s| s[part].as_str()).collect();
-    Some(all.split(at).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()).filter(|l| l.len() == count).unwrap_or_default()
+/// Google's answer cut back into lines; None when the lines don't add up, rather than words under the wrong line.
+fn cut(reply: &Value, count: usize) -> Option<Vec<String>> {
+    let all: String = reply[0].as_array().into_iter().flatten().filter_map(|s| s[0].as_str()).collect();
+    Some(all.split('\n').map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()).filter(|l| l.len() == count)
 }
 
 /// Some lyrics are typed with radicals that only look like the kanji (U+2F47 for 日), which translators misread.
@@ -139,6 +168,7 @@ re!(STAMP, r"^\[(\d+):(\d+(?:\.\d+)?)\]\s?(.*)$");
 re!(TTML_LINE, r#"(?s)<p\b[^>]*\bbegin="([^"]+)"[^>]*>(.*?)</p>"#);
 re!(TTML_WORD, r#"<span\b[^>]*\bbegin="([^"]+)"[^>]*\bend="([^"]+)"[^>]*>([^<]+)</span>"#);
 re!(TAG, r"<[^>]+>");
+re!(CHAR_CODE, r"&#(?:(\d{1,7})|[xX]([0-9a-fA-F]{1,6}));");
 
 fn bare_title(t: &str) -> String { EDITION.replace(&FEATURING.replace_all(t, ""), "").trim().into() }
 fn main_artist(a: &str) -> String { ARTISTS.split(a).next().unwrap_or("").trim().into() }
@@ -165,7 +195,9 @@ fn parse_ttml(text: &str) -> Vec<Line> {
 
 /// Markup out, single spaces.
 fn words_of(xml: &str) -> String {
-    TAG.replace_all(xml, "").replace("&apos;", "'").replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    let text = TAG.replace_all(xml, "");
+    CHAR_CODE.replace_all(&text, |c: &regex::Captures| c.get(1).map_or_else(|| u32::from_str_radix(&c[2], 16), |n| n.as_str().parse()).ok().and_then(char::from_u32).map_or(String::new(), Into::into))
+        .replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
         .split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -190,21 +222,33 @@ mod tests {
         assert_eq!(untimed("a b")[0].sung(Duration::ZERO), (3, 3, 1.0));
     }
     #[test] fn radicals_become_kanji() { assert_eq!(real_kanji("会った\u{2f47}から\u{2f3c}x"), "会った日から心x") }
-    #[test] fn extras_stay_with_their_lines() {
-        let reply = serde_json::json!([[["Satu\n", "a", null, null], ["Dua", "b", null, null], [null, null, null, "ichi | ni"]], null, "ja"]);
-        assert_eq!((cut(&reply, 3, '|', 2), cut(&reply, 0, '\n', 2)), (vec!["ichi".into(), "ni".into()], vec!["Satu".into(), "Dua".into()]));
-        assert_eq!(cut(&reply, 3, '|', 3), Vec::<String>::new());
+    #[test] fn translations_stay_with_their_lines() {
+        let reply = json!([[["Satu\n", "a", null, null], ["Dua", "b", null, null]], null, "ja"]);
+        assert_eq!((cut(&reply, 2), cut(&reply, 3)), (Some(vec!["Satu".into(), "Dua".into()]), None));
     }
-    #[test] #[ignore] fn live_extras() {
-        for (text, latin) in [("今日は雨が降る\n\n君に会いたい\nOh yeah", "kimi"), ("안녕\n\n보고 싶어요\nOh yeah", "sip"), ("你好\n\n我想你\nOh yeah", "xi")] {
-            let ask = |what| extra(&untimed(text), what, "id").unwrap();
-            let (l, m) = (ask(Extra::Latin), ask(Extra::Meaning));
-            assert!(l[1].is_empty() && l[2].to_lowercase().contains(latin) && !m[2].is_empty(), "{l:?} {m:?}");
+    #[test] fn unisons_answer() {
+        let reply = json!({"lines": [{"translation": "Halo "}, {"translation": null}, {"translation": "oh yeah"}]});
+        assert_eq!(meanings(&reply, &untimed("你好\n♪\nOh yeah")), Some(vec!["Halo".into(), "".into(), "".into()]));
+        assert_eq!(meanings(&reply, &untimed("你好")), None);
+    }
+    #[test] fn latin_letters_need_no_help() {
+        assert!(!"Déjà vu, ơi! ♪ 24".chars().any(foreign) && "oh 夜".chars().any(foreign) && "Привет".chars().any(foreign));
+    }
+    #[test] #[ignore] fn live_unison_meaning() {
+        let song = Song { id: String::new(), title: "Lemon".into(), artist: "Kenshi Yonezu".into(), thumb: None };
+        let found = unison(&song, Duration::from_secs(256)).unwrap();
+        let new = unison_meaning(&found.lines, "id").unwrap();
+        assert!(new.len() == found.lines.len() && new.iter().filter(|l| !l.is_empty()).count() > 20, "{new:?}");
+    }
+    #[test] #[ignore] fn live_google() {
+        for text in ["今日は雨が降る\n\n君に会いたい\nOh yeah", "你好\n\n我想你\nOh yeah"] {
+            let (m, whole) = google(&untimed(text), "id").unwrap();
+            assert!(whole && m[1].is_empty() && !m[2].is_empty(), "{m:?}");
         }
     }
     #[test] fn formats() {
         assert_eq!(parse_lrc("[ar:x]\n[01:02.50] Hi"), [Line { at: Some(Duration::from_millis(62500)), text: "Hi".into(), words: vec![] }]);
-        let t = parse_ttml(r#"<p begin="00:01:02.500" end="2"><span>Rock</span> &amp;  <span>roll</span></p><p begin="3s">x</p>"#);
+        let t = parse_ttml(r#"<p begin="00:01:02.500" end="2"><span>Rock</span> &#x26;  <span>roll</span></p><p begin="3s">x</p>"#);
         assert_eq!((t[0].at, t[0].text.as_str(), t[1].at), (Some(Duration::from_millis(62500)), "Rock & roll", Some(Duration::from_secs(3))));
     }
 }
