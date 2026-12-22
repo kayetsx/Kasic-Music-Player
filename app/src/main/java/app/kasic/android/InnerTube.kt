@@ -55,7 +55,7 @@ object InnerTube {
         }
     }
 
-    // shortcut: first page only (no continuations), so very long playlists and feeds stop at ~100 items; add continuation paging if that's missed
+    // shortcut: feeds show their first page only (playlists load up to 1,000 songs); add continuation paging if that's missed
     fun browse(t: Target): Page {
         val json = post("browse", JSONObject().put("browseId", t.browseId).apply { t.params?.let { put("params", it) } })
         val page = parsePage(json)
@@ -102,11 +102,10 @@ object InnerTube {
         }
     }
 
-    /** YouTube Music's own lyrics for a song (plain text), from its Lyrics tab. */
-    /** YouTube Music's own search: the top result (often the artist), then songs, artists, albums, playlists. */
     /** Search filters, as YouTube Music's own chips send them (ytmusicapi's params). */
     val searchFilters = listOf(null, "EgWKAQIIAWoMEA4QChADEAQQCRAF", "EgWKAQIgAWoMEA4QChADEAQQCRAF", "EgWKAQIYAWoMEA4QChADEAQQCRAF", "EgWKAQIoAWoMEA4QChADEAQQCRAF")
 
+    /** YouTube Music's own search: the top result (often the artist), then songs, artists, albums, playlists. */
     fun search(query: String, params: String? = null): Page {
         val json = post("search", JSONObject().put("query", query).apply { params?.let { put("params", it) } })
         // Search answers with one result per section, each labelled "Song", "Artist", "Album"...: group them by that label
@@ -132,8 +131,10 @@ object InnerTube {
         val browseId = findObj(nav, "browseEndpoint")?.optString("browseId")?.ifEmpty { null }
         val videoId = findObj(nav, "watchEndpoint")?.optString("videoId")?.ifEmpty { null }
         if (browseId == null && videoId == null) return page
+        // a song's subtitle starts with its type in the listener's language ("Vídeo • Queen • ..."): drop it, the artist comes next
+        val sub = card.optJSONObject("subtitle")?.let(::runs) ?: ""
         val top = Item(
-            runs(title), card.optJSONObject("subtitle")?.let(::runs) ?: "",
+            runs(title), if (browseId == null) sub.substringAfter(" \u2022 ", sub) else sub,
             (find(card.optJSONObject("thumbnail"), "thumbnails") as? JSONArray)?.lastUrl()?.let(::bigArt),
             videoId, browseId, round = browseId?.startsWith("UC") == true, params = null, color = null,
         )
@@ -147,20 +148,19 @@ object InnerTube {
         return out.mapNotNull { it.second.optJSONObject("suggestion")?.let(::runs) }.filter { it.isNotBlank() }.distinct().take(8)
     }
 
+    /** YouTube Music's own lyrics for a song (plain text), from its Lyrics tab. */
     fun lyrics(videoId: String): String? {
         val next = post("next", JSONObject().put("videoId", videoId).put("isAudioOnly", true))
-        val id = findEntry(next) { it == "browseId" }.let { first ->
-            // the Lyrics tab's browseId starts with MPLYt; walk all browseIds to find it
-            val ids = mutableListOf<String>()
-            fun walk(n: Any?) {
-                when (n) {
-                    is JSONObject -> for (k in n.keys()) { val v = n.get(k); if (k == "browseId" && v is String) ids += v else walk(v) }
-                    is JSONArray -> for (i in 0 until n.length()) walk(n.get(i))
-                }
+        // the Lyrics tab's browseId starts with MPLYt; walk all browseIds to find it
+        val ids = mutableListOf<String>()
+        fun walk(n: Any?) {
+            when (n) {
+                is JSONObject -> for (k in n.keys()) { val v = n.get(k); if (k == "browseId" && v is String) ids += v else walk(v) }
+                is JSONArray -> for (i in 0 until n.length()) walk(n.get(i))
             }
-            walk(next)
-            ids.firstOrNull { it.startsWith("MPLYt") } ?: return null
         }
+        walk(next)
+        val id = ids.firstOrNull { it.startsWith("MPLYt") } ?: return null
         val page = post("browse", JSONObject().put("browseId", id))
         return findObj(page, "musicDescriptionShelfRenderer")?.text("description")?.takeIf { it.isNotBlank() }
     }

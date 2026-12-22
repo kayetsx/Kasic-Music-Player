@@ -2,99 +2,139 @@
 // only what is playing, where, and the queue. Rooms live in memory and end when the host leaves.
 // Joining needs the invite token (unguessable); by default the host also has to let each person in,
 // so a leaked link alone gets nobody in. The host can switch that off (approve: false).
+// A dropped phone can come back: the host within GRACE_MS with its secret, a guest with its ticket.
 import { WebSocketServer } from "ws";
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 
 const PORT = Number(process.env.PORT ?? 8787);
-const HOST = process.env.HOST; // on the server: 127.0.0.1, behind nginx
-const MAX_ROOMS = 500, MAX_GUESTS = 20, MAX_WAITING = 10;
+const HOST = process.env.HOST; // on the server: 127.0.0.1, behind nginx, which limits connections per IP
+const GRACE_MS = Number(process.env.GRACE_MS ?? 30_000);
+// a room keeps up to MAX_BYTES of queue: MAX_ROOMS * MAX_BYTES must stay well under the service's MemoryMax
+const MAX_ROOMS = 200, MAX_GUESTS = 20, MAX_WAITING = 10, MAX_TICKETS = 100;
+const MAX_ITEMS = 500, MAX_BYTES = 256 * 1024; // the first 0.2 build sends up to 500 songs at once
 const TOKEN = /^[A-Za-z0-9_-]{22}$/; // 16 random bytes, base64url
-const rooms = new Map(); // token -> { host, approve, guests: Map<id, {ws, name}>, waiting: Map<id, {ws, name}>, state }
+const rooms = new Map(); // token -> { host, secret, approve, guests: Map<id, {ws, name, ticket}>, waiting: same, tickets: Map<ticket, name>, state, gone }
 let nextId = 1;
 
-const send = (ws, o) => { if (ws.readyState === 1) ws.send(typeof o === "string" ? o : JSON.stringify(o)); };
+const random = () => randomBytes(16).toString("base64url");
+const same = (a, b) => TOKEN.test(a) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const send = (ws, o) => { if (ws?.readyState === 1) ws.send(typeof o === "string" ? o : JSON.stringify(o)); };
 const people = (map) => [...map].map(([id, g]) => ({ id, name: g.name }));
 const roster = (room) => send(room.host, { t: "roster", guests: people(room.guests), waiting: people(room.waiting), approve: room.approve });
+const num = (v) => (Number.isFinite(v) ? v : 0);
+const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+/** A queue item rebuilt from the fields the phones use, so nothing else passes through. */
+const item = (o) => ({ url: str(o?.url, 100), title: str(o?.title, 300), artist: str(o?.artist, 300), thumb: str(o?.thumb, 500) });
+
+function refuse(ws, m) { send(ws, { t: "error", m }); ws.close(); }
+
 function letIn(room, id, token) {
   const g = room.waiting.get(id);
   if (!g) return;
   room.waiting.delete(id);
   room.guests.set(id, g);
-  send(g.ws, { t: "hello", code: token });
+  room.tickets.set(g.ticket, g.name);
+  if (room.tickets.size > MAX_TICKETS) room.tickets.delete(room.tickets.keys().next().value);
+  send(g.ws, { t: "hello", code: token, ticket: g.ticket });
   if (room.state) send(g.ws, room.state);
 }
 
-export function start(port = PORT, host = HOST) {
-  const wss = new WebSocketServer({ port, host, maxPayload: 256 * 1024 });
+function end(room, token) {
+  clearTimeout(room.gone);
+  for (const g of [...room.guests.values(), ...room.waiting.values()]) { send(g.ws, { t: "end" }); g.ws.close(); }
+  rooms.delete(token);
+}
+
+export function start(port = PORT, host = HOST, grace = GRACE_MS) {
+  const wss = new WebSocketServer({ port, host, maxPayload: MAX_BYTES });
   wss.on("connection", (ws, req) => {
     // a broken socket must not take the whole relay down
     ws.on("error", () => ws.terminate());
     const q = new URLSearchParams((req.url ?? "").split("?")[1] ?? "");
     const isHost = q.get("role") === "host";
     let room, token, id;
-    if (isHost) {
-      if (rooms.size >= MAX_ROOMS) return ws.close(1013, "busy");
-      token = randomBytes(16).toString("base64url");
-      room = { host: ws, approve: q.get("approve") !== "0", guests: new Map(), waiting: new Map(), state: null };
+    if (isHost && q.has("resume")) {
+      token = q.get("resume");
+      room = rooms.get(token);
+      if (!room || !same(q.get("secret"), room.secret)) return refuse(ws, "The session has ended");
+      clearTimeout(room.gone);
+      // the old connection may still look open here after the phone changed networks
+      const old = room.host;
+      room.host = ws;
+      old?.terminate();
+      send(ws, { t: "hello", code: token, secret: room.secret });
+      roster(room);
+    } else if (isHost) {
+      if (rooms.size >= MAX_ROOMS) return refuse(ws, "Too many sessions right now. Try again in a minute.");
+      token = random();
+      room = { host: ws, secret: random(), approve: q.get("approve") !== "0", guests: new Map(), waiting: new Map(), tickets: new Map(), state: null, gone: null };
       rooms.set(token, room);
-      send(ws, { t: "hello", code: token });
+      send(ws, { t: "hello", code: token, secret: room.secret });
     } else {
-      token = q.get("code") ?? "";
-      room = TOKEN.test(token) ? rooms.get(token) : undefined;
-      if (!room) { send(ws, { t: "error", m: "This invite has ended or isn't valid" }); return ws.close(); }
-      if (room.guests.size >= MAX_GUESTS || room.waiting.size >= MAX_WAITING) { send(ws, { t: "error", m: "This session is full" }); return ws.close(); }
+      token = q.get("code");
+      room = rooms.get(token);
+      if (!room) return refuse(ws, "This invite has ended or isn't valid");
+      // let in before and dropped: no need to ask the host again
+      const ticket = q.get("ticket");
+      const back = room.tickets.get(ticket);
+      if (back) for (const [oldId, g] of room.guests) if (g.ticket === ticket) { room.guests.delete(oldId); g.ws.terminate(); }
+      if (room.guests.size >= MAX_GUESTS || room.waiting.size >= MAX_WAITING) return refuse(ws, "This session is full");
       id = nextId++;
-      const name = (q.get("name") ?? "").replace(/\s+/g, " ").trim().slice(0, 40) || "Someone";
-      room.waiting.set(id, { ws, name });
-      if (room.approve) send(ws, { t: "waiting" }); else letIn(room, id, token);
+      const name = back ?? ((q.get("name") ?? "").replace(/\s+/g, " ").trim().slice(0, 40) || "Someone");
+      room.waiting.set(id, { ws, name, ticket: back ? ticket : random() });
+      if (back || !room.approve) letIn(room, id, token); else send(ws, { t: "waiting" });
       roster(room);
     }
 
-    ws.on("message", (data) => {
-      let m;
-      try { m = JSON.parse(data); } catch { return; }
+    const handle = (m) => {
       if (m === null || typeof m !== "object") return;
-      if (m.t === "ping") return send(ws, { t: "pong", c: m.c, s: Date.now() });
-      if (isHost) {
-        if (m.t === "state") {
-          // the queue is only sent when it changes: keep the last one for guests let in later
-          room.state = { ...m, items: m.items ?? room.state?.items };
-          const text = JSON.stringify(m);
-          for (const g of room.guests.values()) send(g.ws, text);
-        } else if (m.t === "admit") {
-          const g = room.waiting.get(m.id);
-          if (!g) return;
-          if (m.ok) letIn(room, m.id, token);
-          else { room.waiting.delete(m.id); send(g.ws, { t: "error", m: "The host didn't let you in" }); g.ws.close(); }
-          roster(room);
-        } else if (m.t === "approve") {
-          room.approve = !!m.on;
-          // switched off: whoever is waiting comes in now
-          if (!room.approve) for (const wid of [...room.waiting.keys()]) letIn(room, wid, token);
-          roster(room);
-        } else if (m.t === "kick") {
-          const g = room.guests.get(m.id);
-          if (!g) return;
-          room.guests.delete(m.id);
-          send(g.ws, { t: "error", m: "The host removed you from the session" });
-          g.ws.close();
-          setTimeout(() => g.ws.terminate(), 2000).unref();
-          // with approval off they could walk straight back in with the same link
-          room.approve = true;
-          roster(room);
-        }
-      } else if (m.t === "add" && m.item && room.guests.has(id)) {
-        send(room.host, { t: "add", item: m.item, next: !!m.next, from: room.guests.get(id).name });
+      if (m.t === "ping") return send(ws, { t: "pong", c: num(m.c), s: Date.now() });
+      if (!isHost) {
+        const me = room.guests.get(id);
+        if (m.t === "add" && m.item && me) send(room.host, { t: "add", item: item(m.item), next: m.next === true, from: me.name });
+        return;
       }
-    });
-
-    ws.on("close", () => {
-      if (isHost) {
-        for (const g of [...room.guests.values(), ...room.waiting.values()]) { send(g.ws, { t: "end" }); g.ws.close(); }
-        rooms.delete(token);
-      } else if (room.guests.delete(id) || room.waiting.delete(id)) {
+      if (room.host !== ws) return;
+      if (m.t === "state") {
+        const s = { t: "state", index: num(m.index), pos: num(m.pos), playing: m.playing === true, at: num(m.at) };
+        if (Array.isArray(m.items)) s.items = m.items.slice(0, MAX_ITEMS).map(item);
+        // the queue is only sent when it changes: keep the last one for guests let in later
+        room.state = { ...s, items: s.items ?? room.state?.items };
+        const text = JSON.stringify(s);
+        for (const g of room.guests.values()) send(g.ws, text);
+      } else if (m.t === "admit") {
+        const g = room.waiting.get(m.id);
+        if (!g) return;
+        if (m.ok === true) letIn(room, m.id, token);
+        else { room.waiting.delete(m.id); refuse(g.ws, "The host didn't let you in"); }
+        roster(room);
+      } else if (m.t === "approve") {
+        room.approve = m.on === true;
+        // switched off: whoever is waiting comes in now
+        if (!room.approve) for (const wid of [...room.waiting.keys()]) letIn(room, wid, token);
+        roster(room);
+      } else if (m.t === "kick") {
+        const g = room.guests.get(m.id);
+        if (!g) return;
+        room.guests.delete(m.id);
+        room.tickets.delete(g.ticket);
+        refuse(g.ws, "The host removed you from the session");
+        setTimeout(() => g.ws.terminate(), 2000).unref();
+        // with approval off they could walk straight back in with the same link
+        room.approve = true;
         roster(room);
       }
+    };
+    // whatever a message breaks, only its own connection pays for it
+    ws.on("message", (data) => { try { handle(JSON.parse(data)); } catch { ws.terminate(); } });
+
+    ws.on("close", (code) => {
+      if (!isHost) { if (room.guests.delete(id) || room.waiting.delete(id)) roster(room); return; }
+      if (room.host !== ws) return; // already came back on another connection
+      room.host = null;
+      // "End session" closes with 1000; anything else is a dropped phone, which gets a while to come back
+      if (code === 1000) end(room, token);
+      else room.gone = setTimeout(() => end(room, token), grace);
     });
   });
   return wss;

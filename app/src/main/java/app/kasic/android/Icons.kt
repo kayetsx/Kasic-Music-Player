@@ -33,9 +33,7 @@ object Ic {
     val Back = R.drawable.ph_arrow_left
     val Close = R.drawable.ph_x
     val Account = R.drawable.ph_user_circle
-    val AccountFill = R.drawable.ph_user_circle_fill
     val Note = R.drawable.ph_music_note_simple
-    val Wave = R.drawable.ph_waveform
     val Heart = R.drawable.ph_heart_fill
     val HeartLine = R.drawable.ph_heart
     val Moon = R.drawable.k_moon

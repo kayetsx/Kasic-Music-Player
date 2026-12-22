@@ -70,7 +70,7 @@ import kotlin.math.abs
 object Session {
     // relay/server.mjs, behind nginx on the site's server
     private const val RELAY = "wss://kasic.kaye.my.id/session"
-    private const val SITE = "https://kasic.kaye.my.id"
+    internal const val SITE = "https://kasic.kaye.my.id"
 
     enum class Role { HOST, GUEST }
     data class Person(val id: Int, val name: String)
@@ -84,6 +84,8 @@ object Session {
     var waiting by mutableStateOf(emptyList<Person>()); private set
     /** Host setting, remembered: ask before letting people in. */
     var approve by mutableStateOf(true); private set
+    /** Guest, and let in: songs picked here go to the host. While still waiting they play on this phone. */
+    val listening get() = role == Role.GUEST && code != null
     /** Connecting, or what went wrong; null when all is well. */
     var status by mutableStateOf<String?>(null)
     var sheetOpen by mutableStateOf(false)
@@ -102,6 +104,10 @@ object Session {
     /** Relay clock minus this phone's clock, from ping/pong, so every phone agrees on "now". */
     private var offset = 0L
     private var lastPing = 0L
+    /** The address that brings this phone back into its session after a dropped connection; null until it's in or waiting. */
+    private var comeBack: String? = null
+    private var joinUrl = ""
+    private var tries = 0
     // what the host last sent, to send again only when something changed
     private var sentQueue: List<String> = emptyList()
     private var sentIndex = -1
@@ -125,7 +131,8 @@ object Session {
     fun join(token: String, name: String) {
         val n = name.trim().take(40).ifEmpty { joinName() }
         prefs.edit().putString("name", n).apply()
-        open("$RELAY?code=$token&name=${android.net.Uri.encode(n)}", Role.GUEST)
+        joinUrl = "$RELAY?code=$token&name=${android.net.Uri.encode(n)}"
+        open(joinUrl, Role.GUEST)
         invite = null
     }
 
@@ -141,6 +148,8 @@ object Session {
     fun remove(p: Person) { ws?.send(JSONObject().put("t", "kick").put("id", p.id).toString()) }
 
     private fun reset() {
+        main.removeCallbacks(reconnect); comeBack = null; tries = 0
+        if (role != null) Solver.app.stopService(Intent(Solver.app, SessionService::class.java))
         ws = null; role = null; code = null; waitingRoom = false; guests = emptyList(); waiting = emptyList()
         sentQueue = emptyList(); sentIndex = -1; gotItems = emptyList()
     }
@@ -149,19 +158,39 @@ object Session {
 
     private fun open(url: String, r: Role) {
         leave()
-        role = r; status = "Connecting…"
+        role = r; status = CONNECTING
+        // startService, not startForegroundService: a session refused at once may stop it before it shows its notification
+        runCatching { Solver.app.startService(Intent(Solver.app, SessionService::class.java)) }.onFailure { android.util.Log.w("Kasic", "session service", it) }
+        connect(url)
+    }
+
+    private fun connect(url: String) {
         ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) { ping(webSocket) }
+            override fun onOpen(webSocket: WebSocket, response: Response) { main.post { if (webSocket == ws) ping(webSocket) } }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 main.post { if (webSocket == ws) runCatching { handle(JSONObject(text)) }.onFailure { android.util.Log.w("Kasic", "session message", it) } }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { main.post { if (webSocket == ws) reset() } }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { main.post { if (webSocket == ws) dropped() } }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                main.post { if (webSocket == ws) { reset(); status = "Couldn't reach the session. Check your connection and try again." } }
                 android.util.Log.w("Kasic", "session connection", t)
+                main.post { if (webSocket == ws) dropped() }
             }
         })
+    }
+
+    private val reconnect = Runnable { comeBack?.let(::connect) }
+
+    /** The connection went away without a goodbye: come back if this phone was in, for as long as the relay keeps the session (30 s). */
+    private fun dropped() {
+        if (comeBack != null && tries < RETRY_MS.size) {
+            status = RECONNECTING
+            main.postDelayed(reconnect, RETRY_MS[tries++])
+        } else {
+            val wasIn = comeBack != null
+            reset()
+            status = if (wasIn) "The connection to the session was lost." else "Couldn't reach the session. Check your connection and try again in a minute."
+        }
     }
 
     private fun ping(w: WebSocket) { lastPing = System.currentTimeMillis(); w.send(JSONObject().put("t", "ping").put("c", lastPing).toString()) }
@@ -170,8 +199,14 @@ object Session {
 
     private fun handle(m: JSONObject) {
         when (m.optString("t")) {
-            "hello" -> { code = m.optString("code"); waitingRoom = false; status = null }
-            "waiting" -> { waitingRoom = true; status = null }
+            "hello" -> {
+                val token = m.optString("code")
+                code = token; waitingRoom = false; status = null; tries = 0
+                sentQueue = emptyList() // after coming back, send everything again
+                comeBack = if (role == Role.GUEST) "$joinUrl&ticket=${m.optString("ticket")}"
+                    else m.optString("secret").ifEmpty { null }?.let { "$RELAY?role=host&resume=$token&secret=$it" }
+            }
+            "waiting" -> { code = null; waitingRoom = true; status = null; tries = 0; comeBack = joinUrl }
             "pong" -> {
                 val sent = m.optLong("c"); val back = System.currentTimeMillis()
                 offset = m.optLong("s") + (back - sent) / 2 - back
@@ -181,7 +216,7 @@ object Session {
                 approve = m.optBoolean("approve", approve)
                 if (waiting.isNotEmpty()) sheetOpen = true // someone is knocking: show who
             }
-            "error" -> { status = m.optString("m"); if (role == Role.GUEST) reset() }
+            "error" -> { reset(); status = m.optString("m") }
             "end" -> { reset(); status = "The host ended the session" }
             "state" -> if (role == Role.GUEST && !waitingRoom) follow(m)
             "add" -> if (role == Role.HOST) m.optJSONObject("item")?.let(::item)?.let { item ->
@@ -204,12 +239,25 @@ object Session {
         val playing = m.optBoolean("playing")
         val pos = expectedPos(m.optLong("pos"), m.optLong("at"), playing, now())
         val mine = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
-        when {
-            mine != gotItems.map { it.mediaId } -> { p.setMediaItems(gotItems, index, pos); p.prepare() }
-            p.currentMediaItemIndex != index || abs(p.currentPosition - pos) > DRIFT_MS -> p.seekTo(index, pos)
+        when (plan(mine, gotItems.map { it.mediaId }, p.currentMediaItemIndex, p.currentPosition, index, pos)) {
+            Plan.REPLACE -> { p.setMediaItems(gotItems, index, pos); p.prepare() }
+            Plan.SEEK -> p.seekTo(index, pos)
+            Plan.KEEP -> {}
         }
         p.playWhenReady = playing
     }
+
+    enum class Plan { KEEP, SEEK, REPLACE }
+
+    /** What a guest's player must do to match the host's queue, song and position. */
+    fun plan(mine: List<String>, theirs: List<String>, myIndex: Int, myPos: Long, index: Int, pos: Long) = when {
+        mine != theirs -> Plan.REPLACE
+        myIndex != index || abs(myPos - pos) > DRIFT_MS -> Plan.SEEK
+        else -> Plan.KEEP
+    }
+
+    /** The part of a long queue that is sent: the block of [BLOCK] songs around the current one. Fixed blocks, so it changes once in [BLOCK] songs, not at every song. */
+    fun block(index: Int, count: Int): IntRange { val from = index / BLOCK * BLOCK; return from until minOf(from + BLOCK, count) }
 
     /** Called every second by the player service. */
     fun tick() {
@@ -217,9 +265,10 @@ object Session {
         if (System.currentTimeMillis() - lastPing > 15_000) ping(w)
         if (role != Role.HOST || code == null) return
         val p = player ?: return
-        val queue = (0 until minOf(p.mediaItemCount, MAX_QUEUE)).map { p.getMediaItemAt(it).mediaId }
+        val block = block(p.currentMediaItemIndex, p.mediaItemCount)
+        val queue = block.map { p.getMediaItemAt(it).mediaId }
         if (queue.isEmpty()) return
-        val index = p.currentMediaItemIndex
+        val index = p.currentMediaItemIndex - block.first
         val playing = p.playWhenReady
         val pos = p.currentPosition
         val t = now()
@@ -227,12 +276,12 @@ object Session {
         val changed = queue != sentQueue || index != sentIndex || playing != sentPlaying || abs(pos - predicted) > 1000
         if (!changed && t - sentAt < 5000) return
         val msg = JSONObject().put("t", "state").put("index", index).put("pos", pos).put("playing", playing).put("at", t)
-        if (queue != sentQueue) msg.put("items", JSONArray((0 until queue.size).map { i ->
+        if (queue != sentQueue) msg.put("items", JSONArray(block.map { i ->
             val item = p.getMediaItemAt(i)
             JSONObject().put("url", item.mediaId).put("title", item.mediaMetadata.title?.toString() ?: "")
                 .put("artist", item.mediaMetadata.artist?.toString() ?: "").put("thumb", item.mediaMetadata.artworkUri?.toString() ?: "")
         }))
-        w.send(msg.toString())
+        if (!w.send(msg.toString())) return
         sentQueue = queue; sentIndex = index; sentPlaying = playing; sentPos = pos; sentAt = t
     }
 
@@ -250,14 +299,17 @@ object Session {
         return Song(o.optString("title").take(300), o.optString("artist").take(300), url, thumb, 0).toMediaItem()
     }
 
-    private val ART_HOSTS = listOf("ytimg.com", "ggpht.com", "googleusercontent.com")
+    private const val CONNECTING = "Connecting…"
+    private const val RECONNECTING = "Connection lost. Coming back…"
+    private val RETRY_MS = longArrayOf(1000, 2000, 4000, 6000, 8000)
+    // exact hosts: other googleusercontent.com names serve files anyone can upload
+    private val art = Regex("""https://(i\.ytimg\.com|yt3\.ggpht\.com|(yt3|lh[3-6])\.googleusercontent\.com)/[^\s\\]*""")
     private const val DRIFT_MS = 400
-    private const val MAX_QUEUE = 500
+    private const val BLOCK = 100
     private val watch = Regex("""https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}""")
     private val token = Regex("""(?:^|[#/=])([A-Za-z0-9_-]{22})$""")
     fun isWatchUrl(url: String) = watch.matches(url)
-    fun isArtUrl(url: String) = url.startsWith("https://") &&
-        runCatching { java.net.URI(url).host }.getOrNull()?.let { h -> ART_HOSTS.any { h == it || h.endsWith(".$it") } } == true
+    fun isArtUrl(url: String) = art.matches(url)
 
     /** The invite token in a pasted link (https://…/join#TOKEN or kasic://join/TOKEN) or on its own; null if none. */
     fun parseInvite(text: String): String? = token.find(text.trim())?.groupValues?.get(1)
@@ -309,7 +361,7 @@ private fun Field(value: String, onChange: (String) -> Unit, hint: String, modif
 fun SessionSheet() {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var typed by remember { mutableStateOf(Session.invite ?: "") }
+    var typed by remember(Session.invite) { mutableStateOf(Session.invite ?: "") }
     val token = Session.parseInvite(typed)
     // open all the way: half a sheet hides the buttons that matter
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -367,7 +419,7 @@ fun SessionSheet() {
                                 .putExtra(Intent.EXTRA_TEXT, "Listen with me on Kasic 🎧 $link"), null))
                         }
                         Pill("Copy link", primary = false, Modifier.weight(1f), enabled = link != null) {
-                            link?.let { clipboard.setText(AnnotatedString(it)); Session.status = "Link copied" }
+                            link?.let { clipboard.setText(AnnotatedString(it)); android.widget.Toast.makeText(context, "Link copied", android.widget.Toast.LENGTH_SHORT).show() }
                         }
                     }
                     Row(Modifier.fillMaxWidth().padding(top = 18.dp).clip(RoundedCornerShape(12.dp)).background(Bg).clickable { Session.setApproval(!Session.approve) }.padding(14.dp),

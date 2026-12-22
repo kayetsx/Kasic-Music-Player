@@ -34,7 +34,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -337,10 +336,14 @@ fun SearchScreen(s: SearchState, actions: Actions) {
         keyboard?.hide()
         s.searched = s.query
         s.addRecent(s.query.trim())
+        val query = s.query
+        val filter = s.filter
         scope.launch {
             s.searching = true
             s.error = null
-            runCatching { withContext(Dispatchers.IO) { InnerTube.search(s.query, InnerTube.searchFilters[s.filter]) } }
+            val result = runCatching { withContext(Dispatchers.IO) { InnerTube.search(query, InnerTube.searchFilters[filter]) } }
+            if (query != s.searched || filter != s.filter) return@launch // a newer search took over
+            result
                 .onSuccess { s.page = it }
                 .onFailure { s.error = "Search failed: ${it.message}" }
             s.searching = false
@@ -363,7 +366,7 @@ fun SearchScreen(s: SearchState, actions: Actions) {
                 keyboardActions = KeyboardActions(onSearch = { search() }),
                 decorationBox = { field -> Box { if (s.query.isEmpty()) Text("Song or artist", style = Display.copy(color = Dim)); field() } },
             )
-            if (s.query.isNotEmpty()) IconButton({ s.query = ""; s.page = null; s.searched = ""; s.filter = 0 }) { Ico(Ic.Close, "Clear", Modifier.size(20.dp), tint = Dim) }
+            if (s.query.isNotEmpty()) IconButton({ s.query = ""; s.page = null; s.searching = false; s.searched = ""; s.filter = 0 }) { Ico(Ic.Close, "Clear", Modifier.size(20.dp), tint = Dim) }
             else IconButton({ search() }) { Ico(Ic.Search, "Search", Modifier.size(22.dp), tint = Dim) }
         }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), 1.dp, Rule)

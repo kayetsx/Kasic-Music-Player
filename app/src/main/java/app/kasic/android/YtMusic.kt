@@ -62,7 +62,9 @@ object YtMusic {
         var i = sourceOf[pageUrl] ?: 0
         while (true) {
             val result = runCatching { sources[i](pageUrl) }
-            if (result.isSuccess || i == sources.lastIndex) { sourceOf[pageUrl] = i; return result.getOrThrow() }
+            if (result.isSuccess) { sourceOf[pageUrl] = i; return result.getOrThrow() }
+            // none worked (no connection, say): start from the first one next time
+            if (i == sources.lastIndex) { sourceOf.remove(pageUrl); result.getOrThrow() }
             android.util.Log.w("Kasic", "source $i failed: ${result.exceptionOrNull()?.message}", result.exceptionOrNull()?.takeIf { it.message == null })
             i++
         }

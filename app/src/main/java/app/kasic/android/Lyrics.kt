@@ -19,7 +19,7 @@ data class SongLyrics(val lines: List<LyricLine>, val source: String) {
  * Unison (community, by video id), LRCLIB (by bare title, length within 3 s), then YouTube Music's own Lyrics tab.
  */
 object Lyrics {
-    private val http = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
+    internal val http = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
     private const val AGENT = "Kasic/0.1"
 
     fun fetch(videoId: String, title: String, artist: String, durationMs: Long): SongLyrics? {

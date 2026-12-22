@@ -52,6 +52,7 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(saved))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK) // keep loading the next song with the screen off
             .build()
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
@@ -82,7 +83,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val radioAsked = mutableSetOf<String>()
+    /** the last song whose radio was asked for, while it stays the last in the queue */
+    private var radioAsked: String? = null
 
     /** Sleep timer and autoplay run here, not in the screen, so they keep working with the app closed. */
     private val tick = object : Runnable {
@@ -92,14 +94,22 @@ class PlaybackService : MediaSessionService() {
             Sleep.at?.let { if (System.currentTimeMillis() >= it) { p.pause(); Sleep.at = null } }
             Sleep.afterSong?.let { if (p.currentMediaItem?.mediaId != it) { p.pause(); Sleep.afterSong = null } }
             // on the last song of the queue, add its song radio so the music keeps going
-            val id = p.currentMediaItem?.mediaId?.let { runCatching { it.toUri().getQueryParameter("v") }.getOrNull() }
-            if (id != null && p.currentMediaItemIndex == p.mediaItemCount - 1 && p.repeatMode == Player.REPEAT_MODE_OFF && Session.role != Session.Role.GUEST && radioAsked.add(id)) {
+            val url = p.currentMediaItem?.mediaId
+            val id = url?.let { runCatching { it.toUri().getQueryParameter("v") }.getOrNull() }
+            val last = id != null && p.currentMediaItemIndex == p.mediaItemCount - 1 && p.repeatMode == Player.REPEAT_MODE_OFF && Session.role != Session.Role.GUEST
+            if (!last) radioAsked = null
+            else if (radioAsked != id) {
+                radioAsked = id
                 thread {
-                    val radio = runCatching { InnerTube.radio(id) }.getOrDefault(emptyList())
+                    val radio = runCatching { InnerTube.radio(id!!) }
                     main.post {
+                        // the listener moved on while it loaded: not for this queue
+                        if (p.currentMediaItem?.mediaId != url || Session.role == Session.Role.GUEST) return@post
                         val queued = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }.toSet()
-                        p.addMediaItems(radio.map { it.toSong() }.filter { it.url !in queued }.map { it.toMediaItem() })
+                        p.addMediaItems(radio.getOrDefault(emptyList()).map { it.toSong() }.filter { it.url !in queued }.map { it.toMediaItem() })
                     }
+                    // no connection: ask again in a while, if it's still the last song
+                    if (radio.isFailure) main.postDelayed({ if (radioAsked == id) radioAsked = null }, 10_000)
                 }
             }
             main.postDelayed(this, 1000)

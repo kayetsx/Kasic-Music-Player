@@ -33,7 +33,6 @@ val Panel: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.pa
 val Rule: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.rule      // hairline dividers
 val Paper: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.paper    // main text
 val Dim: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.dim        // secondary text
-val Accent: Color @Composable @ReadOnlyComposable get() = LocalPalette.current.accent  // "this is playing" and the play action
 
 // One grotesk for everything (sturdy at small sizes, still has character big); mono only for numbers.
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)

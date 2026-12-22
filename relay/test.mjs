@@ -1,17 +1,17 @@
-// Host and guests through a real relay: invite, waiting room, allow/deny, state, add, kick, end.
+// Host and guests through a real relay: invite, waiting room, allow/deny, state, add, kick, dropped phones, limits, end.
 import assert from "node:assert/strict";
 import WebSocket from "ws";
 import { start } from "./server.mjs";
 
-const wss = start(8799);
+const wss = start(8799, undefined, 300);
 const open = (q) => new Promise((ok) => { const w = new WebSocket(`ws://localhost:8799/?${q}`); const inbox = []; w.on("message", (d) => inbox.push(JSON.parse(d))); w.on("open", () => ok({ w, inbox, send: (o) => w.send(JSON.stringify(o)) })); });
 const until = async (box, t, pred = () => true) => { for (let i = 0; i < 100; i++) { const k = box.inbox.findIndex((x) => x.t === t && pred(x)); if (k >= 0) return box.inbox.splice(k, 1)[0]; await new Promise((r) => setTimeout(r, 10)); } throw new Error("no " + t); };
 const quiet = async (box, t) => { await new Promise((r) => setTimeout(r, 60)); assert.equal(box.inbox.some((m) => m.t === t), false, `unexpected ${t}`); };
 
 const host = await open("role=host");
-const { code } = await until(host, "hello");
+const { code, secret } = await until(host, "hello");
 assert.match(code, /^[A-Za-z0-9_-]{22}$/, "invite token is long and random");
-host.send({ t: "state", items: [{ url: "https://www.youtube.com/watch?v=aaaaaaaaaaa" }], index: 0, pos: 1000, playing: true, at: 1 });
+host.send({ t: "state", items: [{ url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", title: 7, extra: { deep: [[]] } }], index: 0, pos: 1000, playing: true, at: 1 });
 host.send({ t: "state", index: 0, pos: 2000, playing: true, at: 2 }); // no items: queue unchanged
 
 // a guest waits, sees nothing, until the host lets them in
@@ -26,7 +26,7 @@ host.send({ t: "admit", id: knock.waiting[0].id, ok: true });
 await until(ana, "hello");
 const late = await until(ana, "state");
 assert.equal(late.pos, 2000, "let-in guest gets the newest state");
-assert.equal(late.items.length, 1, "and the cached queue");
+assert.deepEqual(late.items, [{ url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", title: "", artist: "", thumb: "" }], "and the cached queue, known fields only");
 assert.equal((await until(host, "roster", (m) => m.guests.length === 1)).guests[0].name, "Ana");
 
 ana.send({ t: "add", item: { url: "x" }, next: true });
@@ -68,8 +68,44 @@ assert.equal((await until(host, "roster", (m) => m.approve === true)).approve, t
 host.send({ t: "approve", on: true });
 const cara = await open(`code=${code}&name=Cara`);
 await until(cara, "waiting");
-host.w.close();
+host.w.close(1000);
 await until(cara, "end");
-wss.close();
+
+// a dropped host: guests stay, a wrong secret gets nothing, the right one takes the session back
+const h = await open("role=host&approve=0");
+const s1 = await until(h, "hello");
+const gil = await open(`code=${s1.code}&name=Gil`);
+const { ticket } = await until(gil, "hello");
+h.w.terminate();
+assert.equal((await until(await open(`role=host&resume=${s1.code}&secret=${"A".repeat(22)}`), "error")).m, "The session has ended");
+assert.equal((await until(await open(`role=host&resume=${s1.code}`), "error")).m, "The session has ended");
+const h2 = await open(`role=host&resume=${s1.code}&secret=${s1.secret}`);
+assert.equal((await until(h2, "hello")).code, s1.code);
+await new Promise((r) => setTimeout(r, 400)); // past the grace time: coming back cancelled it
+await quiet(gil, "end");
+// coming back while the old connection still looks open replaces it
+const h3 = await open(`role=host&resume=${s1.code}&secret=${s1.secret}`);
+await until(h3, "roster", (m) => m.guests.length === 1);
+
+// a dropped guest walks back in with the ticket, without asking and without showing up twice
+h3.send({ t: "approve", on: true });
+const gil2 = await open(`code=${s1.code}&name=Other&ticket=${ticket}`);
+await until(gil2, "hello");
+await until(h3, "roster", (m) => m.approve && m.guests.length === 1 && m.guests[0].name === "Gil");
+// but not after being removed
+const { guests } = await (async () => { h3.send({ t: "approve", on: true }); return until(h3, "roster"); })();
+h3.send({ t: "kick", id: guests[0].id });
+await until(gil2, "error");
+const gil3 = await open(`code=${s1.code}&name=Gil&ticket=${ticket}`);
+await until(gil3, "waiting");
+
+// a host that never comes back ends it
+h3.w.terminate();
+await until(gil3, "end");
+
+// full relay: the next host is told so
+const hosts = [];
+for (let i = 0; i < 200; i++) hosts.push(await open("role=host"));
+assert.match((await until(await open("role=host"), "error")).m, /^Too many sessions/);
 console.log("relay ok");
 process.exit(0);

@@ -28,14 +28,19 @@ object Solver {
     fun warm() { thread.execute { runCatching { prepare() }.onFailure { android.util.Log.w("Kasic", "solver warm-up failed: $it") } } }
 
     /** Get the current player ready; blocks. Returns the player's signature timestamp. */
-    fun ready(): Int = thread.submit<Int> { prepare(); sts }.get()
+    fun ready(): Int = thread.submit<Int> { runCatching { prepare() }.getOrElse { drop(); prepare() }; sts }.get()
 
     fun solve(n: String?, sig: String?): Pair<String?, String?> = thread.submit<Pair<String?, String?>> {
-        prepare()
-        val c = ctx!!
-        fun run(kind: String, input: String?) = input?.let { c.evaluateJavaScriptAsync("_r.$kind(${JSONObject.quote(it)})").get() }
-        run("n", n) to run("sig", sig)
+        fun run(kind: String, input: String?) = input?.let { ctx!!.evaluateJavaScriptAsync("_r.$kind(${JSONObject.quote(it)})").get() }
+        fun both(): Pair<String?, String?> { prepare(); return run("n", n) to run("sig", sig) }
+        // Android may have killed the sandbox's process: start a new one and try once more
+        runCatching { both() }.getOrElse { android.util.Log.w("Kasic", "solver restarts", it); drop(); both() }
     }.get()
+
+    private fun drop() {
+        runCatching { ctx?.close() }; runCatching { sandbox?.close() }
+        ctx = null; sandbox = null
+    }
 
     private fun get(url: String) = http.newCall(Request.Builder().url(url).header("User-Agent", YtMusic.USER_AGENT).build()).execute().use {
         check(it.isSuccessful) { "HTTP ${it.code} for $url" }
@@ -54,7 +59,8 @@ object Solver {
         fun asset(name: String) = app.assets.open("ejs/$name").bufferedReader().use { it.readText() }
         val box = sandbox ?: JavaScriptSandbox.createConnectedInstanceAsync(app).get().also { sandbox = it }
         check(box.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT)) { "This phone's WebView is too old for the solver" }
-        ctx?.close()
+        runCatching { ctx?.close() }
+        ctx = null // until the new one is ready, so a failure here is tried again
         val c = box.createIsolate()
         val t = System.currentTimeMillis()
         val input = JSONObject().put("type", "player").put("player", base).put("output_preprocessed", true).put("requests", org.json.JSONArray())
