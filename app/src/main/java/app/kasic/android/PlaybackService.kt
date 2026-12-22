@@ -66,12 +66,15 @@ class PlaybackService : MediaSessionService() {
         })
         session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
             override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-                if (controller.packageName == packageName || controller.isTrusted) return super.onConnect(session, controller)
-                // other apps (lock-screen widgets, watches): play, pause and skip, but they can't put their own links in the queue
-                return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailablePlayerCommands(
-                    MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
-                        .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS).remove(Player.COMMAND_SET_MEDIA_ITEM).build(),
-                ).build()
+                if (controller.uid == android.os.Process.myUid() || controller.isTrusted) return super.onConnect(session, controller)
+                // other apps: play, pause and skip only; they can't read the queue or put their own links in it
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailablePlayerCommands(Player.Commands.Builder().addAll(
+                        Player.COMMAND_PLAY_PAUSE, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    ).build())
+                    .setAvailableSessionCommands(androidx.media3.session.SessionCommands.EMPTY)
+                    .build()
             }
         }).build()
         main.post(tick)
