@@ -121,6 +121,18 @@ await until(gil3, "waiting");
 h3.w.terminate();
 await until(gil3, "end");
 
+// everyone waiting is let in at once: only as many as there is room for
+const full = await open("role=host&approve=0");
+const { code: fullCode } = await until(full, "hello");
+for (let i = 0; i < 18; i++) await until(await open(`code=${fullCode}`), "hello");
+full.send({ t: "approve", on: true });
+const crowd = [];
+for (let i = 0; i < 5; i++) { crowd.push(await open(`code=${fullCode}`)); await until(crowd[i], "waiting"); }
+full.send({ t: "approve", on: false });
+await until(full, "roster", (m) => m.guests.length === 20 && m.waiting.length === 0);
+for (const c of crowd.slice(2)) assert.match((await until(c, "error")).m, /full/);
+full.w.close(1000);
+
 // a guest that stops reading is dropped, instead of its unsent messages piling up
 const big = await open("role=host&approve=0");
 const slow = await open(`code=${(await until(big, "hello")).code}`);

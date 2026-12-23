@@ -1,6 +1,6 @@
 [package]
 name = "kasic-desktop"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Kasic for the desktop: YouTube Music, in black and white"

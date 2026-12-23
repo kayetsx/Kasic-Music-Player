@@ -1,5 +1,5 @@
 //! What Kasic keeps on this PC, in %LOCALAPPDATA%\Kasic: settings, likes, downloads, and the sign-in, encrypted by Windows for this user.
-use crate::{tune::{MOST, Tune}, yt::Song};
+use crate::{account, tune::{MOST, Tune}, yt::Song};
 use serde_json::{Value, json};
 use std::{collections::{HashSet, VecDeque}, fs, io::{ErrorKind, Write}, path::{Path, PathBuf}, ptr, thread, time::Duration};
 use windows_sys::Win32::{Foundation::LocalFree, Globalization::GetUserDefaultLocaleName, Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData}};
@@ -44,10 +44,14 @@ pub struct Saved {
     pub output: Option<String>,
     pub tune: Tune,
     pub likes: HashSet<String>,
+    /// liked while signed out: the account doesn't know them yet
+    pub unsent: HashSet<String>,
     /// oldest first, with their lengths
     pub downloads: Vec<(Song, Duration)>,
     /// still to be downloaded, also after a restart
     pub getting: VecDeque<Song>,
+    /// the settings on disk could be neither read nor moved: saving would destroy them
+    locked: bool,
 }
 
 impl Saved {
@@ -64,7 +68,9 @@ impl Saved {
             }
         }
         // kept aside: the next save would write over the likes and downloads in it
-        let _ = fs::rename(path, path.with_extension("bad.json"));
+        if fs::rename(path, path.with_extension("bad.json")).is_err() {
+            return (Saved { locked: true, ..Self::from(&Value::Null) }, Some("Another program is using Kasic's settings. Nothing you change now is kept: close Kasic and open it again".into()))
+        }
         (Self::from(&Value::Null), Some("Your settings couldn't be read, so Kasic starts with new ones. The old file is kept as settings.bad.json".into()))
     }
 
@@ -88,15 +94,18 @@ impl Saved {
             output: v["output"].as_str().map(Into::into),
             tune: Tune { bands: std::array::from_fn(|i| (v["bands"][i].as_f64().unwrap_or(0.0) as f32).clamp(-MOST, MOST)), mono: v["mono"] == true, karaoke: false, key: 0 },
             likes: list("likes").filter_map(|i| Some(i.as_str()?.to_string())).collect(),
+            // versions up to 0.4.2 didn't keep them apart: signed out, count them all as unsent
+            unsent: list(if v["unsent"].is_array() || account::signed_in() { "unsent" } else { "likes" }).filter_map(|i| Some(i.as_str()?.to_string())).collect(),
             downloads: list("downloads").filter_map(|d| Some((song(d)?, Duration::from_secs(d["seconds"].as_u64()?)))).collect(),
             getting: list("getting").filter_map(song).collect(),
+            locked: false,
         }
     }
 
     fn json(&self) -> Value {
         let song = |s: &Song| json!({"id": s.id, "title": s.title, "artist": s.artist, "thumb": s.thumb});
         json!({"theme": self.theme, "volume": self.volume, "name": self.name, "approve": self.approve, "romanize": self.romanize, "translate": self.translate, "chords": self.chords,
-            "lyric_size": self.lyric_size, "lyric_blur": self.lyric_blur, "autoplay": self.autoplay, "clean": self.clean, "output": self.output, "bands": self.tune.bands, "mono": self.tune.mono, "likes": self.likes,
+            "lyric_size": self.lyric_size, "lyric_blur": self.lyric_blur, "autoplay": self.autoplay, "clean": self.clean, "output": self.output, "bands": self.tune.bands, "mono": self.tune.mono, "likes": self.likes, "unsent": self.unsent,
             "downloads": self.downloads.iter().map(|(s, d)| { let mut o = song(s); o["seconds"] = d.as_secs().into(); o }).collect::<Vec<_>>(),
             "getting": self.getting.iter().map(song).collect::<Vec<_>>()})
     }
@@ -104,10 +113,10 @@ impl Saved {
     /// Every choice as it came. What the listener made or saved stays.
     pub fn reset(&mut self) {
         let old = std::mem::replace(self, Self::from(&Value::Null));
-        (self.name, self.likes, self.downloads, self.getting) = (old.name, old.likes, old.downloads, old.getting);
+        (self.name, self.likes, self.unsent, self.downloads, self.getting, self.locked) = (old.name, old.likes, old.unsent, old.downloads, old.getting, old.locked);
     }
 
-    pub fn save(&self) -> Result<(), String> { write("settings.json", self.json().to_string().as_bytes()).map_err(|e| format!("Kasic couldn't save its settings: {e}")) }
+    pub fn save(&self) -> Result<(), String> { if self.locked { return Ok(()) } write("settings.json", self.json().to_string().as_bytes()).map_err(|e| format!("Kasic couldn't save its settings: {e}")) }
     pub fn download(&self, id: &str) -> Option<Duration> { self.downloads.iter().find(|(s, _)| s.id == id).map(|(_, d)| *d) }
 }
 
@@ -165,13 +174,14 @@ pub fn language() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
     #[test] fn settings_come_back() {
         let song = |id: &str| (Song { id: id.into(), title: "T".into(), artist: "A".into(), thumb: None }, Duration::from_secs(9));
-        let s = Saved { theme: 1, volume: 0.5, approve: false, translate: true, likes: ["x".to_string()].into(), downloads: vec![song("abcdefghi-_"), song("../../evil!")], getting: [song("12345678901").0].into(), ..Default::default() };
+        let s = Saved { theme: 1, volume: 0.5, approve: false, translate: true, likes: ["x".to_string()].into(), unsent: ["x".to_string()].into(), downloads: vec![song("abcdefghi-_"), song("../../evil!")], getting: [song("12345678901").0].into(), ..Default::default() };
         let back = Saved::from(&s.json());
         assert_eq!((back.theme, back.volume, back.approve, back.translate, back.likes.len()), (1, 0.5, false, true, 1));
         assert_eq!(back.downloads, vec![song("abcdefghi-_")]); // a name that isn't a YouTube id never becomes a path
-        assert_eq!(back.getting, [song("12345678901").0]);
+        assert_eq!((back.getting.len(), &back.unsent), (1, &back.likes));
         let mut s = Saved { clean: true, output: Some("Headphones".into()), autoplay: false, lyric_size: 1.2, tune: Tune { bands: [3.0; 10], mono: true, karaoke: false, key: 0 }, name: "Me".into(), ..back };
         let back = Saved::from(&s.json());
         assert_eq!((back.clean, back.output.as_deref(), back.autoplay, back.lyric_size, back.tune), (true, Some("Headphones"), false, 1.2, s.tune));
@@ -190,6 +200,15 @@ mod tests {
         fs::write(&path, r#"{"likes":["a""#).unwrap();
         assert!(Saved::load_from(&path).1.is_some() && !path.exists());
         assert_eq!(fs::read(dir.join("settings.bad.json")).unwrap(), br#"{"likes":["a""#);
+        // held by another program: neither read nor moved, so never written over
+        fs::write(&path, r#"{"likes":["a"]}"#).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let mut saved = Saved::load_from(&path).0;
+        assert!(saved.locked && saved.save().is_ok());
+        saved.reset();
+        assert!(saved.locked);
+        drop(held);
+        assert_eq!(Saved::load_from(&path).0.likes.len(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test] fn sign_in_is_encrypted() {

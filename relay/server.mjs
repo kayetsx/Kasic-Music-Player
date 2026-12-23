@@ -9,7 +9,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST; // on the server: 127.0.0.1, behind nginx, which limits connections per IP
 const GRACE_MS = Number(process.env.GRACE_MS ?? 30_000);
-// a room keeps up to MAX_BYTES of queue: MAX_ROOMS * MAX_BYTES must stay well under the service's MemoryMax
+// a room keeps up to MAX_BYTES of queue, up to twice that in memory, and MAX_UNSENT for each stalled phone: 200 full rooms took 232 MB. Keep the service's MemoryMax well above
 const MAX_ROOMS = 200, MAX_GUESTS = 20, MAX_WAITING = 10, MAX_TICKETS = 100;
 const MAX_UNSENT = 1_000_000; // bytes waiting for a phone that stopped reading, before it is dropped
 const SILENT_MS = 120_000; // a phone that answers no ping for this long is gone, even if its connection never closed
@@ -40,6 +40,8 @@ function letIn(room, id, token) {
   const g = room.waiting.get(id);
   if (!g) return;
   room.waiting.delete(id);
+  // checked at the door too, but several can wait for the same last place
+  if (room.guests.size >= MAX_GUESTS) return refuse(g.ws, "This session is full");
   room.guests.set(id, g);
   room.tickets.set(g.ticket, g.name);
   if (room.tickets.size > MAX_TICKETS) room.tickets.delete(room.tickets.keys().next().value);

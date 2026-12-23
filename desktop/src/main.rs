@@ -29,7 +29,7 @@ const EXPLORE: &str = "FEmusic_explore";
 /// What background work sends back. The number says what it was for: answers to something the listener has left are dropped.
 enum Msg {
     Page(u64, Res<Page>), Audio(u64, Res<(player::Sound, Duration)>), Radio(u64, Res<Vec<Song>>), Lyrics(u64, Option<Lyrics>),
-    Extra(u64, lyrics::Extra, Res<Vec<lyrics::Line>>), Liked(u64, Option<bool>), Invited(String), Karaoke(Res<()>), Ended(String), Chords(u64, Res<Vec<(Duration, chords::Chord)>>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Outputs(Vec<String>), Key(souvlaki::MediaControlEvent),
+    Extra(u64, lyrics::Extra, Res<Vec<lyrics::Line>>), Liked(u64, Option<bool>), Sent(Vec<String>), Invited(String), Karaoke(Res<()>), Ended(String), Chords(u64, Res<Vec<(Duration, chords::Chord)>>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Outputs(Vec<String>), Key(souvlaki::MediaControlEvent),
 }
 
 /// What a click asks for.
@@ -136,6 +136,7 @@ impl App {
         if let Some(link) = std::env::args_os().nth(1).and_then(|a| a.into_string().ok()) { app.invited(&link) }
         app.media = media::Media::new(cc, move |e| { let _ = tx.send(Msg::Key(e)); ctx.request_repaint() });
         app.ask_name();
+        app.send_likes();
         app.download_next();
         app.open(Place::Browse(HOME.into(), None));
         app
@@ -204,6 +205,13 @@ impl App {
         if self.views.len() >= 50 { self.views.remove(0); }
         self.views.push(View { place: place.clone(), id, page: None });
         if place == Place::Downloads { self.list_downloads() } else { self.work(move || Msg::Page(id, yt::open(&place))) }
+    }
+
+    /// Hands the account the likes made while signed out. What fails stays for the next start.
+    fn send_likes(&self) {
+        if self.saved.unsent.is_empty() || !account::signed_in() { return }
+        let likes = self.saved.unsent.clone();
+        self.work(move || Msg::Sent(likes.into_iter().take_while(|id| yt::like(id, true).is_ok()).collect()))
     }
 
     fn ask_name(&self) { if account::signed_in() { self.work(|| Msg::Name(yt::name())) } }
@@ -276,7 +284,8 @@ impl App {
     fn follow(&mut self, songs: Vec<Song>, now: Now, turn: Option<bool>) {
         let paused = if self.loading { self.hold } else { self.player.loaded() && !self.player.playing() && !self.player.finished() && self.host_now.is_some_and(|n| n.playing) };
         self.hold = paused && turn != Some(true);
-        let same = self.player.loaded() || self.loading;
+        // a song that failed isn't asked for again at every message, unless the connection was the trouble
+        let same = self.player.loaded() || self.loading || self.error.as_deref().is_some_and(|e| e != yt::OFFLINE);
         let same = same && self.queue.get(self.at).is_some_and(|s| s.id == songs[now.index].id);
         (self.queue, self.at, self.host_now) = (songs, now.index, Some(now));
         if !same { self.queue_id = self.id(); self.radio.clear(); self.start(); return }
@@ -330,6 +339,7 @@ impl App {
             Act::Like => if let Some(id) = self.queue.get(self.at).map(|s| s.id.clone()) {
                 let on = !self.saved.likes.remove(&id);
                 if on { self.saved.likes.insert(id.clone()); }
+                if on && !account::signed_in() { self.saved.unsent.insert(id.clone()); } else { self.saved.unsent.remove(&id); }
                 self.hearted = self.song_id;
                 self.keep();
                 if account::signed_in() { self.work(move || match yt::like(&id, on) { Ok(()) => Msg::Liked(0, None), Err(e) => Msg::Notice(format!("The like didn't reach your account. {e}")) }) }
@@ -399,8 +409,10 @@ impl App {
                     self.extras[what as usize] = Some(lines);
                 }
             } }
+            Msg::Sent(ids) => { for id in ids { self.saved.unsent.remove(&id); } self.keep() }
             Msg::Liked(id, Some(on)) if id == self.song_id && id != self.hearted => {
                 let song = self.queue[self.at].id.clone();
+                if self.saved.unsent.contains(&song) { return } // the account hasn't heard of it yet
                 if if on { self.saved.likes.insert(song) } else { self.saved.likes.remove(&song) } { self.keep() }
             }
             Msg::Saved(song, result) => {
@@ -514,7 +526,7 @@ impl eframe::App for App {
             self.side = None;
             match signin::SignIn::open(&*frame, ui::web_area(ui)) { Ok(w) => self.web = Some(w), Err(e) => self.tell(e) }
         }
-        if self.web.as_ref().is_some_and(|w| w.done()) { self.web = None; self.ask_name(); self.fresh() }
+        if self.web.as_ref().is_some_and(|w| w.done()) { self.web = None; self.ask_name(); self.send_likes(); self.fresh() }
         if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Comma)) && self.web.is_none() { if self.settings.open { self.settings.open = false } else { self.open_settings() } }
         let typing = ui.ctx().memory(|m| m.focused().is_some());
         let key = ui.input_mut(|i| {
@@ -576,6 +588,13 @@ mod tests {
         app.song_id = 8;
         app.receive(Msg::Liked(8, Some(true)));
         assert!(app.saved.likes.contains("a"));
+        // liked while signed out: the account's no only counts once it has heard of the like
+        app.saved.unsent.insert("a".into());
+        app.receive(Msg::Liked(8, Some(false)));
+        assert!(app.saved.likes.contains("a"));
+        app.receive(Msg::Sent(vec!["a".into()]));
+        app.receive(Msg::Liked(8, Some(false)));
+        assert!(app.saved.likes.is_empty());
     }
 
     #[test] fn a_removed_download_stays_away() {
@@ -625,6 +644,16 @@ mod tests {
         assert!(app.hold && app.at == 1);
         app.follow(songs(), now(2), Some(true)); // the host pressed play: everyone plays
         assert!(!app.hold && app.at == 2);
+        // it won't play here: the host's next message doesn't ask YouTube again, another song does
+        for (why, again) in [("Blocked.", false), (yt::OFFLINE, true)] {
+            let id = app.song_id;
+            (app.loading, app.error) = (false, Some(why.into()));
+            app.follow(songs(), now(2), None);
+            assert_eq!(app.song_id != id, again);
+        }
+        (app.loading, app.error) = (false, Some("Blocked.".into()));
+        app.follow(songs(), now(0), None);
+        assert!(app.loading && app.error.is_none());
     }
 
     // These need the internet: `cargo test -- --ignored`

@@ -9,6 +9,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -83,6 +84,8 @@ fun KasicTheme(content: @Composable () -> Unit) {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
         }
+        // before Android 15 the bars have a colour of their own: black icons on a black bar otherwise
+        @Suppress("DEPRECATION") run { window.statusBarColor = p.bg.toArgb(); window.navigationBarColor = p.bg.toArgb() }
     }
     CompositionLocalProvider(LocalPalette provides p) { MaterialTheme(colorScheme = colors, typography = type, content = content) }
 }

@@ -184,28 +184,30 @@ const LONG: Duration = Duration::from_secs(15 * 60);
 pub fn sound(id: &str) -> Res<(Sound, Duration)> {
     // a visitor id can go stale: one more try with a new one
     let ask = |fresh| visitor(fresh).and_then(|v| links(id, &v));
-    let (_, master, length) = ask(false).or_else(|_| ask(true))?;
-    if length > LONG && let Some(master) = master && let Ok(list) = hls(&master) {
-        return Ok((Sound::Long(std::sync::Arc::new(Pieces::new(list))), length));
+    let found = ask(false).or_else(|_| ask(true))?;
+    if found.2 > LONG && let Some(master) = &found.1 && let Ok(list) = hls(master) {
+        return Ok((Sound::Long(std::sync::Arc::new(Pieces::new(list))), found.2));
     }
-    audio(id).map(|(data, length)| (Sound::Whole(data.into()), length))
+    whole(found).or_else(|_| whole(ask(true)?)).map(|(data, length)| (Sound::Whole(data.into()), length))
 }
 
 /// A whole song (AAC) and its length.
 pub fn audio(id: &str) -> Res<(Vec<u8>, Duration)> {
     // a visitor id can go stale: one more try with a new one
-    audio_as(id, &visitor(false)?).or_else(|_| audio_as(id, &visitor(true)?))
+    let ask = |fresh| visitor(fresh).and_then(|v| links(id, &v)).and_then(whole);
+    ask(false).or_else(|_| ask(true))
 }
 
-fn audio_as(id: &str, visitor: &str) -> Res<(Vec<u8>, Duration)> {
-    let (file, hls, length) = links(id, visitor)?;
+type Links = (Option<String>, Option<String>, Duration);
+
+fn whole((file, hls, length): Links) -> Res<(Vec<u8>, Duration)> {
     // YouTube refuses some visitors everything after a file's first 1 MiB, but still sends them the same song in HLS pieces
     let data = file.ok_or(String::new()).and_then(|u| fetch(&u)).or_else(|e| match hls { Some(u) => pieces(&u), None if e.is_empty() => Err("YouTube sent no audio Kasic can play for this song.".into()), None => Err(e) })?;
     Ok((data, length))
 }
 
 /// Where a song's audio is: the MP4 file, the HLS list, and how long it plays.
-pub fn links(id: &str, visitor: &str) -> Res<(Option<String>, Option<String>, Duration)> {
+pub fn links(id: &str, visitor: &str) -> Res<Links> {
     let reply: Value = HTTP.post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
         .header("User-Agent", VISION).header("Origin", "https://www.youtube.com")
         .header("X-YouTube-Client-Name", "101").header("X-YouTube-Client-Version", "1.02").header("X-Goog-Visitor-Id", visitor)

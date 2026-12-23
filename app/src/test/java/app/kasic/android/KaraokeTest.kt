@@ -90,9 +90,9 @@ class KaraokeTest {
 
     @Test fun aSkippedSongStopsLoading() {
         var asked = 0
-        assertFalse(Pcm.copy(ByteArray(1 shl 20).inputStream(), java.io.ByteArrayOutputStream()) { ++asked < 3 })
+        assertFalse(Pcm.copy(ByteArray(1 shl 20).inputStream()::read, java.io.ByteArrayOutputStream()) { ++asked < 3 })
         assertEquals(3, asked)
-        assertTrue(Pcm.copy(ByteArray(9).inputStream(), java.io.ByteArrayOutputStream()) { true })
+        assertTrue(Pcm.copy(ByteArray(9).inputStream()::read, java.io.ByteArrayOutputStream()) { true })
     }
 
     @Test fun onlyTheSongsOwnFaultSkipsIt() {

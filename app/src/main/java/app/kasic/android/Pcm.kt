@@ -7,7 +7,6 @@ import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
 import java.io.File
 import java.io.RandomAccessFile
@@ -45,6 +44,9 @@ class Pcm(val file: File, val rate: Int, val length: Int, private val split: Int
         private val dir get() = File(Solver.app.cacheDir, "pcm").apply { mkdirs() }
         fun id(url: String) = url.toUri().getQueryParameter("v")?.takeIf { Regex("[A-Za-z0-9_-]{11}").matches(it) } ?: error("Not a song")
         private var reading: Reading? = null
+        private const val TOO_LONG = "Only for songs up to 15 minutes"
+        /** bytes: 15 minutes at 195 kbit/s; YouTube sends 130 to 165. shortcut: refuses a 12-minute song at 256 kbit/s, go by the length if YouTube ever sends those */
+        private const val MOST = 22_000_000L
 
         /** Reads the song the way the player does: from the phone if it's there, else from YouTube. Comes back when its first sound is there; null once it isn't [wanted] anymore. */
         fun of(url: String, wanted: () -> Boolean): Pcm? {
@@ -81,7 +83,12 @@ class Pcm(val file: File, val rate: Int, val length: Int, private val split: Int
                 val all = Downloads.eachSource(url) { again ->
                     // the next source may send another format: don't splice the two
                     if (again) PlaybackService.cache(Solver.app).removeResource(url)
-                    DataSourceInputStream(player.createDataSource(), DataSpec(url.toUri())).use { from -> packed.outputStream().use { copy(from, it) { !r.stop } } }
+                    val from = player.createDataSource()
+                    try {
+                        // the exact check is in decode: this one keeps an hour-long mix from being downloaded for nothing
+                        check(from.open(DataSpec(url.toUri())) <= MOST) { TOO_LONG }
+                        packed.outputStream().use { copy({ some -> from.read(some, 0, some.size) }, it) { !r.stop } }
+                    } finally { from.close() }
                 }
                 if (!all) return
                 // from where the listener is, and from the start; from the middle when that's too near the start to help
@@ -94,9 +101,9 @@ class Pcm(val file: File, val rate: Int, val length: Int, private val split: Int
         }
 
         /** False when it stopped halfway: not [wanted] anymore. */
-        internal fun copy(from: java.io.InputStream, to: java.io.OutputStream, wanted: () -> Boolean): Boolean {
+        internal fun copy(from: (ByteArray) -> Int, to: java.io.OutputStream, wanted: () -> Boolean): Boolean {
             val some = ByteArray(1 shl 16)
-            while (wanted()) { val n = from.read(some); if (n < 0) return true; to.write(some, 0, n) }
+            while (wanted()) { val n = from(some); if (n < 0) return true; to.write(some, 0, n) }
             return false
         }
 
@@ -109,7 +116,7 @@ class Pcm(val file: File, val rate: Int, val length: Int, private val split: Int
                 val track = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
                 val format = ex.getTrackFormat(track)
                 val duration = format.getLong(MediaFormat.KEY_DURATION)
-                check(duration < 15 * 60_000_000L) { "Only for songs up to 15 minutes" }
+                check(duration < 15 * 60_000_000L) { TOO_LONG }
                 ex.selectTrack(track)
                 ex.seekTo(if (at > 10) (at * 1e6).toLong() else duration / 2, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 val middle = ex.sampleTime.coerceAtLeast(0)

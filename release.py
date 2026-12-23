@@ -5,7 +5,7 @@ gradlew assembleRelease, then in desktop/ cargo build --release and makensis ins
 Files for GitHub land in build/release/. Versions, sizes and checksums are put in README.md, and in site/ where
 that folder is here (it isn't in git). Publishes nothing; upload the site's version.json last: phones then offer the update.
 """
-import hashlib, re, shutil, zipfile
+import hashlib, json, re, shutil, zipfile
 from pathlib import Path
 
 def find(file, pattern): return re.search(pattern, Path(file).read_text("utf8"), re.M)[1]
@@ -25,7 +25,9 @@ out.mkdir(parents=True)
 apk, setup, packed = out / f"kasic-{phone}.apk", out / f"Kasic-{pc}-setup.exe", out / f"Kasic-{pc}-windows.zip"
 built, exe = Path("desktop/target") / setup.name, Path("desktop/target/release/kasic-desktop.exe")
 assert built.stat().st_mtime >= exe.stat().st_mtime, "The installer is older than the program: run makensis again"
-shutil.copy("app/build/outputs/apk/release/app-release.apk", apk)
+fresh = Path("app/build/outputs/apk/release")
+assert json.loads((fresh / "output-metadata.json").read_text())["elements"][0]["versionCode"] == int(code), "The APK is another version: run gradlew assembleRelease again"
+shutil.copy(fresh / "app-release.apk", apk)
 shutil.copy(built, setup)
 with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
     for file, name in [(exe, "Kasic.exe"), (exe.with_name("WebView2Loader.dll"), None), ("LICENSE", "LICENSE.txt")]: z.write(file, name or file.name)

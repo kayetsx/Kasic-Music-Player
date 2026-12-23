@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -34,6 +36,8 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -53,9 +57,10 @@ object Pages {
     fun local(page: Page): Target = Target("local:" + System.identityHashCode(page)).also { cache[it] = page }
 }
 
+/** [head] is what needs no connection: it's there while the page loads, and when it can't. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PageLoader(target: Target, content: @Composable (Page) -> Unit) {
+fun PageLoader(target: Target, head: @Composable () -> Unit = {}, content: @Composable (Page) -> Unit) {
     var attempt by remember(target) { mutableIntStateOf(0) }
     var page by remember(target) { mutableStateOf(Pages.cache[target]) }
     var error by remember(target) { mutableStateOf<String?>(null) }
@@ -65,7 +70,7 @@ fun PageLoader(target: Target, content: @Composable (Page) -> Unit) {
         error = null
         runCatching { withContext(Dispatchers.IO) { InnerTube.browse(target) } }
             .onSuccess { Pages.cache[target] = it; page = it }
-            .onFailure { if (page == null) error = it.message ?: "Something went wrong" }
+            .onFailure { if (page == null) error = if (Downloads.isOffline(it)) friendly("network") else it.message ?: "Something went wrong" }
         refreshing = false
     }
     val p = page
@@ -73,12 +78,15 @@ fun PageLoader(target: Target, content: @Composable (Page) -> Unit) {
         // pull down to load the page fresh (pages made on the phone have nothing to reload)
         p != null && !target.browseId.startsWith("local:") -> PullToRefreshBox(refreshing, { refreshing = true; attempt++ }, Modifier.fillMaxSize()) { content(p) }
         p != null -> content(p)
-        error != null -> Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.Center) {
-            Text("Couldn't load this page", style = Heading)
-            Text(error!!, Modifier.padding(vertical = 8.dp), color = Dim)
-            TextButton({ attempt++ }, contentPadding = PaddingValues(0.dp)) { Text("Load it again", color = Paper, fontWeight = FontWeight.Bold) }
+        error != null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            head()
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 24.dp)) {
+                Text("Couldn't load this page", style = Heading)
+                Text(error!!, Modifier.padding(vertical = 8.dp), color = Dim)
+                TextButton({ attempt++ }, contentPadding = PaddingValues(0.dp)) { Text("Load it again", color = Paper, fontWeight = FontWeight.Bold) }
+            }
         }
-        else -> Loading()
+        else -> Column(Modifier.fillMaxSize()) { head(); Box(Modifier.weight(1f)) { Loading() } }
     }
 }
 
@@ -120,17 +128,18 @@ fun PageContent(source: Page, actions: Actions, showHeader: Boolean, top: LazyLi
         }) })
     }
     val pageSongs = page.shelves.filter { it.kind == ShelfKind.LIST }.flatMap { s -> s.items.filter { it.isSong } }.map { it.toSong() }
+    val columns = (LocalConfiguration.current.screenWidthDp / 200).coerceAtLeast(2)
     LazyColumn(Modifier.fillMaxSize(), state = source.scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
         top()
         if (showHeader) item { if (page.artist) ArtistHeader(page, pageSongs, actions) else PageHeader(page, pageSongs, actions) }
         page.shelves.forEachIndexed { s, shelf ->
             if (shelf.title.isNotBlank()) item { SectionTitle(shelf.title, first = s == 0 && !showHeader, moreOf(shelf, actions)) }
             when {
-                // genres and moods: two even columns of tiles; a long list shows its first ten, the title opens the rest
-                shelf.items.all { it.color != null } -> items(shelf.items.take(if (page.shelves.size > 1) 10 else shelf.items.size).chunked(2)) { row ->
+                // genres and moods: even columns of tiles; a long list shows its first ten, the title opens the rest
+                shelf.items.all { it.color != null } -> items(shelf.items.take(if (page.shelves.size > 1) 10 else shelf.items.size).chunked(columns)) { row ->
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { MoodButton(it, Modifier.weight(1f)) { onItem(it, shelf.items, actions) } }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
                 // Explore's New releases / Charts / Moods buttons come with no artwork: rows with an icon, as Apple Music's Browse
@@ -145,10 +154,10 @@ fun PageContent(source: Page, actions: Actions, showHeader: Boolean, top: LazyLi
                         items(shelf.items) { item -> Card(item, Modifier.width(160.dp)) { onItem(item, shelf.items, actions) } }
                     }
                 }
-                shelf.kind == ShelfKind.GRID -> items(shelf.items.chunked(2)) { row ->
+                shelf.kind == ShelfKind.GRID -> items(shelf.items.chunked(columns)) { row ->
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { Card(it, Modifier.weight(1f)) { onItem(it, shelf.items, actions) } }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
                 else -> itemsIndexed(shelf.items) { i, item ->
@@ -173,7 +182,7 @@ private fun onItem(item: Item, around: List<Item>, actions: Actions) {
 @Composable
 private fun PageHeader(page: Page, songs: List<Song>, actions: Actions) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (page.thumb != null) Art(page.thumb, Modifier.fillMaxWidth(0.66f).aspectRatio(1f).shadow(12.dp, RoundedCornerShape(10.dp)), 10)
+        if (page.thumb != null) Art(page.thumb, Modifier.widthIn(max = 360.dp).fillMaxWidth(0.66f).aspectRatio(1f).shadow(12.dp, RoundedCornerShape(10.dp)), 10)
         Text(page.title, Modifier.padding(top = 16.dp), style = Display.copy(fontSize = 22.sp, lineHeight = 26.sp), maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         if (page.subtitle.isNotBlank()) Text(page.subtitle, Modifier.padding(top = 4.dp), color = Dim, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
         PlayShuffle(songs, actions)
@@ -183,8 +192,9 @@ private fun PageHeader(page: Page, songs: List<Song>, actions: Actions) {
 /** An artist: their photo full width, the name set over its lower edge. */
 @Composable
 private fun ArtistHeader(page: Page, songs: List<Song>, actions: Actions) {
+    val screen = LocalConfiguration.current
     Column {
-        Box(Modifier.fillMaxWidth().aspectRatio(1.15f), Alignment.BottomStart) {
+        Box(Modifier.fillMaxWidth().height(minOf(screen.screenWidthDp / 1.15f, screen.screenHeightDp * 0.6f).dp), Alignment.BottomStart) {
             AsyncImage(page.thumb, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
             Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(0.55f to Color.Transparent, 1f to Bg)))
             Text(page.title, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = Masthead, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -211,7 +221,9 @@ val SquareIsh = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
 /** Songs YouTube picks for you: four rows that scroll sideways together. */
 @Composable
 private fun QuickPicks(items: List<Item>, actions: Actions) {
-    LazyHorizontalGrid(GridCells.Fixed(4), Modifier.height(256.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
+    // a row grows with the phone's text size
+    val row = with(LocalDensity.current) { 24.sp.toDp() + 16.sp.toDp() + 12.dp }.coerceAtLeast(64.dp)
+    LazyHorizontalGrid(GridCells.Fixed(4), Modifier.height(row * 4), contentPadding = PaddingValues(horizontal = 8.dp)) {
         itemsIndexed(items) { i, item ->
             val current = item.toSong().url == LocalNowId.current
             var menu by remember { mutableStateOf(false) }
@@ -282,9 +294,10 @@ private fun Avatar(account: AccountInfo?, size: Int, onClick: () -> Unit) {
 
 @Composable
 fun HomeScreen(actions: Actions, account: AccountInfo?, signedIn: Boolean, openAccount: () -> Unit) {
-    PageLoader(Target("FEmusic_home")) { page ->
+    val head = @Composable { Masthead("kasic") { SessionButton(); Avatar(account, 30, openAccount) } }
+    PageLoader(Target("FEmusic_home"), head) { page ->
         PageContent(page, actions, showHeader = false) {
-            item { Masthead("kasic") { SessionButton(); Avatar(account, 30, openAccount) } }
+            item { head() }
             if (!signedIn) item {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Text("Your own mixes need your YouTube account. Signed in, songs also get blocked less.", color = Dim, style = MaterialTheme.typography.bodyMedium)
@@ -298,7 +311,7 @@ fun HomeScreen(actions: Actions, account: AccountInfo?, signedIn: Boolean, openA
 @Composable
 fun ExploreScreen(actions: Actions, signedIn: Boolean) {
     key(signedIn) {
-        PageLoader(Target("FEmusic_explore")) { page ->
+        PageLoader(Target("FEmusic_explore"), { Masthead("Explore") }) { page ->
             PageContent(page, actions, showHeader = false) { item { Masthead("Explore") } }
         }
     }
@@ -409,10 +422,13 @@ fun SearchScreen(s: SearchState, actions: Actions, scope: kotlinx.coroutines.Cor
 }
 
 /** System / Light / Dark: three words, the chosen one in ink with an accent underline. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThemePicker() {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Theme", Modifier.weight(1f), color = Dim)
+    // with large text the choices go on a line of their own
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.SpaceBetween) {
+        Text("Theme", Modifier.align(Alignment.CenterVertically), color = Dim)
+        Row {
         ThemeSetting.names.forEachIndexed { i, name ->
             val on = ThemeSetting.mode == i
             Column(Modifier.selectable(on, role = androidx.compose.ui.semantics.Role.RadioButton) { ThemeSetting.set(i) }.padding(horizontal = 10.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -420,13 +436,14 @@ private fun ThemePicker() {
                 Box(Modifier.padding(top = 3.dp).width(18.dp).height(2.dp).background(if (on) Paper else Color.Transparent))
             }
         }
+        }
     }
 }
 
 @Composable
 fun LibraryScreen(actions: Actions, signedIn: Boolean, account: AccountInfo?, signOut: () -> Unit) {
     if (!signedIn) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Masthead("Library")
             ThemePicker()
             HorizontalDivider(Modifier.padding(horizontal = 16.dp), 1.dp, Rule)
@@ -438,26 +455,25 @@ fun LibraryScreen(actions: Actions, signedIn: Boolean, account: AccountInfo?, si
         }
         return
     }
-    PageLoader(Target("FEmusic_liked_playlists")) { page ->
-        PageContent(page, actions, showHeader = false) {
-            item {
-                Masthead("Library") {
-                    var menu by remember { mutableStateOf(false) }
-                    Box {
-                        Avatar(account, 30) { menu = true }
-                        DropdownMenu(menu, { menu = false }, containerColor = Panel) {
-                            account?.name?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Dim, style = MaterialTheme.typography.bodySmall) }
-                            DropdownMenuItem({ Text("Sign out", color = Paper) }, { menu = false; signOut() }, leadingIcon = { Ico(Ic.SignOut, null, Modifier.size(18.dp), tint = Dim) })
-                        }
+    val head = @Composable {
+        Column {
+            Masthead("Library") {
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    Avatar(account, 30) { menu = true }
+                    DropdownMenu(menu, { menu = false }, containerColor = Panel) {
+                        account?.name?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Dim, style = MaterialTheme.typography.bodySmall) }
+                        DropdownMenuItem({ Text("Sign out", color = Paper) }, { menu = false; signOut() }, leadingIcon = { Ico(Ic.SignOut, null, Modifier.size(18.dp), tint = Dim) })
                     }
                 }
             }
-            item { ThemePicker(); HorizontalDivider(Modifier.padding(horizontal = 16.dp), 1.dp, Rule) }
-            item { Shortcut(Ic.Heart, "Liked songs") { actions.open(Target("VLLM")) } }
-            item { Shortcut(Ic.History, "History") { actions.open(Target("FEmusic_history")) } }
-            item { Shortcut(Ic.Download, "Downloads") { actions.open(Target("local:downloads")) } }
+            ThemePicker(); HorizontalDivider(Modifier.padding(horizontal = 16.dp), 1.dp, Rule)
+            Shortcut(Ic.Heart, "Liked songs") { actions.open(Target("VLLM")) }
+            Shortcut(Ic.History, "History") { actions.open(Target("FEmusic_history")) }
+            Shortcut(Ic.Download, "Downloads") { actions.open(Target("local:downloads")) }
         }
     }
+    PageLoader(Target("FEmusic_liked_playlists"), head) { page -> PageContent(page, actions, showHeader = false) { item { head() } } }
 }
 
 @Composable

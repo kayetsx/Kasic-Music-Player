@@ -78,14 +78,20 @@ object Lyrics {
             .addQueryParameter("track_name", title)
             .apply { if (artist.isNotBlank()) addQueryParameter("artist_name", artist) }.build()
         val hits = get(url.toString())?.let(::JSONArray) ?: return null
-        val all = (0 until hits.length()).map { hits.getJSONObject(it) }
+        return pick((0 until hits.length()).map { hits.getJSONObject(it) }, durationMs)?.let { SongLyrics(it, listOf("Lyrics from LRCLIB" to "https://lrclib.net")) }
+    }
+
+    /** The lines of the hit that fits a song this long. */
+    internal fun pick(all: List<JSONObject>, durationMs: Long): List<LyricLine>? {
         val hasSynced = { o: JSONObject -> o.optString("syncedLyrics").let { it.isNotBlank() && it != "null" } }
         // names alone can match a cover or a remix, so prefer a hit as long as this song
         val close = all.filter { durationMs <= 0 || abs(it.optDouble("duration", 0.0) * 1000 - durationMs) <= 3000 }
-        val best = agreed(close.filter(hasSynced)) ?: close.firstOrNull() ?: all.firstOrNull(hasSynced) ?: return null
+        val best = agreed(close.filter(hasSynced)) ?: close.firstOrNull()
+            // another length is another version: its words fit, its timing doesn't
+            ?: return all.firstOrNull(hasSynced)?.let { hit -> parseLrc(hit.optString("syncedLyrics")).map { it.copy(ms = -1) }.ifEmpty { null } }
         val lines = if (hasSynced(best)) parseLrc(best.optString("syncedLyrics"))
         else best.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }?.lines()?.map { LyricLine(-1, it) } ?: return null
-        return lines.takeIf { it.isNotEmpty() }?.let { SongLyrics(it, listOf("Lyrics from LRCLIB" to "https://lrclib.net")) }
+        return lines.ifEmpty { null }
     }
 
     /** The timing most uploads share: some carry the album version's times under an acoustic one's name. */

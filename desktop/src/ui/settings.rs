@@ -120,7 +120,7 @@ impl App {
         let mut act = None;
         let all = ui.max_rect();
         // the window's own buttons and the player bar stay in use
-        let room = Rect::from_min_max(all.min + vec2(0.0, 44.0), all.max - vec2(0.0, 84.0));
+        let room = Rect::from_min_max(all.min + vec2(0.0, 44.0), all.max - vec2(0.0, if self.queue.is_empty() { 0.0 } else { 84.0 }));
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("settings"));
         ui.ctx().layer_painter(layer).rect_filled(all, 0.0, Color32::from_black_alpha((120.0 * near) as u8));
         egui::Area::new(layer.id).order(egui::Order::Middle).fixed_pos(room.min).constrain(false).fade_in(false).show(ui.ctx(), |ui| {

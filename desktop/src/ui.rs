@@ -383,8 +383,9 @@ impl App {
             ui.multiply_opacity(near);
             ui.add_space(12.0 * (1.0 - near));
             match &view.page {
-                None => { ui.add_space(80.0); ui.vertical_centered(|ui| ui.spinner()); }
-                Some(Err(e)) => { ui.add_space(80.0); ui.vertical_centered(|ui| { ui.label(e); if pill(ui, "Try again", true) { act = Some(Act::Reload) } }); }
+                None => { if view.place == Place::Library { act = library(ui, self.saved.downloads.len()) } ui.add_space(80.0); ui.vertical_centered(|ui| ui.spinner()); }
+                // the downloads play without internet
+                Some(Err(e)) => { if view.place == Place::Library { act = library(ui, self.saved.downloads.len()) } ui.add_space(80.0); ui.vertical_centered(|ui| { ui.label(e); if pill(ui, "Try again", true) { act = Some(Act::Reload) } }); }
                 Some(Ok(page)) => {
                     act = chips(ui, &page.chips);
                     if !page.title.is_empty() { act = act.take().or(self.header(ui, page)) }
@@ -1038,7 +1039,7 @@ fn nav(ui: &mut Ui, name: &str, sign: char, on: bool) -> Response {
 
 /// A side panel's name, and the way to close it. True when it's to close.
 fn panel_title(ui: &mut Ui, name: &str) -> bool {
-    ui.horizontal(|ui| {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::left_to_right(Align::Center), |ui| {
         ui.label(RichText::new(name).font(bold(20.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| icon(ui, sign::RIGHT, "Close this panel", true, false)).inner
     }).inner

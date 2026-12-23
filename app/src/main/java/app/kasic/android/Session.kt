@@ -265,7 +265,12 @@ object Session {
         val mine = (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }
         when (plan(mine, gotItems.map { it.mediaId }, p.currentMediaItemIndex, p.currentPosition, index, pos)) {
             Plan.REPLACE -> { p.setMediaItems(gotItems, index, pos); p.prepare() }
-            Plan.SEEK -> p.seekTo(index, pos)
+            Plan.SEEK -> {
+                // a song that failed stops the player, and a seek alone doesn't start it. The same song only gets another try when the connection was the trouble
+                val again = p.playbackState == Player.STATE_IDLE && (p.currentMediaItemIndex != index || p.playerError?.let(Downloads::isOffline) == true)
+                p.seekTo(index, pos)
+                if (again) p.prepare()
+            }
             Plan.KEEP -> {}
         }
         // only when the host's own play/pause changes: a guest paused here (headphones unplugged, sleep timer) stays paused

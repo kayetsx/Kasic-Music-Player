@@ -36,6 +36,13 @@ class LyricsTest {
         assertEquals(null, Lyrics.agreed(emptyList()))
     }
 
+    @Test fun anotherVersionGivesOnlyItsWords() {
+        val album = org.json.JSONObject().put("duration", 204).put("syncedLyrics", "[00:00.61] I'm\n[03:20.62] And")
+        assertEquals(listOf(610L, 200_620L), Lyrics.pick(listOf(album), 205_000)!!.map { it.ms })
+        assertEquals(listOf(LyricLine(-1, "I'm"), LyricLine(-1, "And")), Lyrics.pick(listOf(album), 245_000))
+        assertEquals(null, Lyrics.pick(emptyList(), 245_000))
+    }
+
     @Test fun formats() {
         assertEquals(listOf(LyricLine(62_500, "hello"), LyricLine(0, "")), Lyrics.parseLrc("[01:02.50] hello\n[00:00.00]\nnot a line"))
         assertEquals(62_500L, Lyrics.ttmlTime("00:01:02.500"))

@@ -188,13 +188,20 @@ fn lrclib(song: &Song, length: Duration) -> Option<Lyrics> {
     let mut query = vec![("track_name", title.as_str())];
     if !artist.is_empty() { query.push(("artist_name", &artist)) }
     let reply = get("https://lrclib.net/api/search", &query)?;
-    let hits = reply.as_array()?;
+    Some(Lyrics { lines: pick(reply.as_array()?, length)?, credit: vec![("Lyrics from LRCLIB".into(), "https://lrclib.net".into())] })
+}
+
+/// The lines of the hit that fits a song this long.
+fn pick(hits: &[Value], length: Duration) -> Option<Vec<Line>> {
     let timed = |h: &&Value| h["syncedLyrics"].as_str().is_some_and(|s| !s.trim().is_empty());
     // names alone can match a cover or a remix, so prefer a hit as long as this song
     let close: Vec<&Value> = hits.iter().filter(|h| length.is_zero() || (h["duration"].as_f64().unwrap_or(0.0) - length.as_secs_f64()).abs() <= 3.0).collect();
-    let best = agreed(&close).or(close.first().copied()).or_else(|| hits.iter().find(timed))?;
-    let lines = if timed(&best) { parse_lrc(best["syncedLyrics"].as_str()?) } else { untimed(best["plainLyrics"].as_str()?) };
-    Some(Lyrics { lines, credit: vec![("Lyrics from LRCLIB".into(), "https://lrclib.net".into())] })
+    let Some(best) = agreed(&close).or(close.first().copied()) else {
+        // another length is another version: its words fit, its timing doesn't
+        let words = parse_lrc(hits.iter().find(timed)?["syncedLyrics"].as_str()?);
+        return Some(words.into_iter().map(|l| Line { at: None, ..l }).collect());
+    };
+    Some(if timed(&best) { parse_lrc(best["syncedLyrics"].as_str()?) } else { untimed(best["plainLyrics"].as_str()?) })
 }
 
 /// The timing most uploads share: some carry the album version's times under an acoustic one's name.
@@ -331,6 +338,12 @@ mod tests {
         let hits = [hit(1, album), hit(2, acoustic), hit(3, album), hit(4, "[00:04.90] I'm\n[03:46.00] And"), hit(5, acoustic), json!({"id": 6, "syncedLyrics": null})];
         let id = |some: &[usize]| agreed(&some.iter().map(|&i| &hits[i]).collect::<Vec<_>>()).map(|h| h["id"].as_u64().unwrap());
         assert_eq!((id(&[0, 1, 2, 3, 4, 5]), id(&[0, 1]), id(&[5])), (Some(2), Some(1), None));
+    }
+    #[test] fn another_version_gives_only_its_words() {
+        let album = [serde_json::json!({"duration": 204, "syncedLyrics": "[00:00.61] I'm\n[03:20.62] And"})];
+        assert!(pick(&album, Duration::from_secs(205)).unwrap().iter().all(|l| l.at.is_some()));
+        assert_eq!(pick(&album, Duration::from_secs(245)).unwrap(), untimed("I'm\nAnd"));
+        assert!(pick(&[], Duration::from_secs(245)).is_none());
     }
     #[test] #[ignore] fn live_acoustic() {
         let song = Song { id: String::new(), title: "Mr. Loverman (Acoustic)".into(), artist: "Ricky Montgomery".into(), thumb: None };

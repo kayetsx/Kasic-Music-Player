@@ -193,6 +193,7 @@ fun App(controller: MediaController?) {
         onDispose { controller?.removeListener(listener) }
     }
     LaunchedEffect(signedIn) {
+        Likes.send()
         account = if (signedIn) withContext(Dispatchers.IO) { runCatching { InnerTube.account() }.getOrNull() } else null
         Session.myName = account?.name?.takeIf { it.isNotBlank() }
     }
@@ -225,7 +226,8 @@ fun App(controller: MediaController?) {
     }
 
     CompositionLocalProvider(LocalNowId provides n?.id, LocalPlaying provides (n?.playing == true), LocalActions provides actions) {
-        Box(Modifier.fillMaxSize()) {
+        // held sideways, nothing goes under the camera
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
             Scaffold(
                 containerColor = Bg,
                 bottomBar = {
@@ -305,7 +307,7 @@ internal fun friendly(raw: String) = when {
 /** Four tabs, no pill: the current one is in full ink with a filled icon, the rest step back. */
 @Composable
 private fun TabBar(selected: Int, onSelect: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().height(56.dp)) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).height(IntrinsicSize.Min)) {
         listOf(
             Triple("Home", Ic.HomeFill, Ic.Home),
             Triple("Explore", Ic.ExploreFill, Ic.Explore),
@@ -318,7 +320,7 @@ private fun TabBar(selected: Int, onSelect: (Int) -> Unit) {
                 Arrangement.Center, Alignment.CenterHorizontally,
             ) {
                 Ico(if (sel) on else off, null, Modifier.size(24.dp), tint = if (sel) Paper else Dim)
-                Text(label, Modifier.padding(top = 2.dp), fontSize = 10.sp, color = if (sel) Paper else Dim, fontWeight = FontWeight.Medium)
+                Text(label, Modifier.padding(top = 2.dp), maxLines = 1, fontSize = 10.sp, color = if (sel) Paper else Dim, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -367,7 +369,7 @@ fun SongMenu(song: Song, open: Boolean, close: () -> Unit) {
     val loading = Downloads.progress[song.url]
     ModalBottomSheet(close, containerColor = Panel, shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp), dragHandle = {
         Box(Modifier.padding(vertical = 10.dp).size(36.dp, 4.dp).background(Rule, CircleShape))
-    }) {
+    }) { Column(Modifier.verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Art(song.thumb, Modifier.size(52.dp))
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
@@ -393,7 +395,7 @@ fun SongMenu(song: Song, open: Boolean, close: () -> Unit) {
             else -> Choice(Ic.Download, "Download") { Downloads.download(song, actions.say); actions.say("Downloading: ${song.title}"); close() }
         }
         Spacer(Modifier.navigationBarsPadding().height(12.dp))
-    }
+    } }
 }
 
 @Composable
@@ -471,20 +473,20 @@ fun FullPlayer(n: Now, c: MediaController, onClose: () -> Unit) {
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().then(if (panel == PlayerPanel.ART) swipe else Modifier), Alignment.Center) {
+        @Composable fun Shown(modifier: Modifier) = Box(modifier.then(if (panel == PlayerPanel.ART) swipe else Modifier), Alignment.Center) {
             when (panel) {
                 PlayerPanel.ART -> {
                     // a paused record sits back a little; playing, it comes forward
                     val scale by animateFloatAsState(if (n.playing || n.buffering) 1f else 0.86f, tween(450, easing = FastOutSlowInEasing), label = "cover")
                     Crossfade(n.meta.artworkUri, animationSpec = tween(400), label = "art") { uri ->
-                        Art(uri, Modifier.fillMaxWidth().aspectRatio(1f).graphicsLayer { scaleX = scale; scaleY = scale }.shadow(16.dp, RoundedCornerShape(12.dp)), 12)
+                        Art(uri, Modifier.aspectRatio(1f).graphicsLayer { scaleX = scale; scaleY = scale }.shadow(16.dp, RoundedCornerShape(12.dp)), 12)
                     }
                 }
                 PlayerPanel.LYRICS -> LyricsView(n, c)
                 PlayerPanel.QUEUE -> QueueView(n, c)
             }
         }
-        Spacer(Modifier.height(20.dp))
+        @Composable fun Controls() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Crossfade(n.meta.title?.toString() ?: "", animationSpec = tween(300), label = "title") { t -> Text(t, style = Display.copy(fontSize = 24.sp, lineHeight = 28.sp, letterSpacing = (-0.3).sp), maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -545,6 +547,18 @@ fun FullPlayer(n: Now, c: MediaController, onClose: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), Arrangement.SpaceBetween) {
             PanelButton(Ic.Queue, "Up next", panel == PlayerPanel.QUEUE) { panel = if (panel == PlayerPanel.QUEUE) PlayerPanel.ART else PlayerPanel.QUEUE }
             PanelButton(Ic.Lyrics, "Lyrics", panel == PlayerPanel.LYRICS) { panel = if (panel == PlayerPanel.LYRICS) PlayerPanel.ART else PlayerPanel.LYRICS }
+        }
+        }
+        // side by side when there's more width than height
+        BoxWithConstraints(Modifier.weight(1f)) {
+            if (maxWidth > maxHeight) Row(Modifier.fillMaxSize(), Arrangement.spacedBy(24.dp), Alignment.CenterVertically) {
+                Shown(Modifier.weight(1f).fillMaxHeight().padding(bottom = 8.dp))
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Controls() }
+            } else Column(Modifier.fillMaxSize()) {
+                Shown(Modifier.weight(1f).fillMaxWidth())
+                Spacer(Modifier.height(20.dp))
+                Controls()
+            }
         }
     }
 }
@@ -762,7 +776,7 @@ fun QueueView(n: Now, c: MediaController) {
                 }
                 Art(item.mediaMetadata.artworkUri, Modifier.size(42.dp))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(item.mediaMetadata.title?.toString() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (playing) FontWeight.ExtraBold else FontWeight.Normal, color = if (playing) Paper else Paper)
+                    Text(item.mediaMetadata.title?.toString() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (playing) FontWeight.ExtraBold else FontWeight.Normal, color = Paper)
                     Text(item.mediaMetadata.artist?.toString() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, color = Dim, style = MaterialTheme.typography.bodySmall)
                 }
                 if (!playing) IconButton({ c.removeMediaItem(i) }) { Ico(Ic.Close, "Remove from queue", Modifier.size(18.dp), tint = Dim) }
@@ -824,9 +838,9 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
 
 /** What this version brings, shown once after an update. Rewrite for every release. */
 private val NEWS = listOf(
-    "Fixes" to "Karaoke and chords no longer stop when you skip back and forth. Lyrics that showed codes instead of letters are readable, and acoustic versions stay in step. Played songs leave the queue.",
-    "Karaoke and chords" to "Much faster since 0.5.1. Karaoke downloads a lighter model once, 30 MB.",
-    "Key" to "Move a song and its chords higher or lower to sing or play along, and back to normal. Under Lyrics.",
+    "Sideways" to "Turn your phone and the player shows the cover, lyrics or queue beside the controls. Covers no longer fill the screen.",
+    "Listen together" to "If a song can't play on your phone, the music comes back when the host moves on.",
+    "Fixes" to "Without a connection, you can still open your downloads from Library. Songs you liked before signing in keep their heart and go to your account. Lyrics no longer follow the timing of another version. The clock is readable in the light theme, and large text fits. Chords and karaoke no longer download very long mixes.",
 )
 
 /** This version's name if the app was updated (not freshly installed) since it last opened, else null. Remembers that it asked. */
