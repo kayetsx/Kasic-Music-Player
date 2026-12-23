@@ -699,8 +699,9 @@ impl App {
     fn queue_list(&mut self, ui: &mut Ui) -> Option<Act> {
         let (mut act, mut menu) = (None, None);
         if panel_title(ui, "Queue") { self.side = None }
-        ScrollArea::vertical().id_salt("queue").auto_shrink(false).show(ui, |ui| for (i, s) in self.queue.iter().enumerate() {
-            let row = Row { number: Some(i + 1), title: &s.title, sub: &s.artist, thumb: s.thumb.as_deref(), round: false, now: i == self.at, song: None };
+        // played songs leave the list; Back still finds them
+        ScrollArea::vertical().id_salt("queue").auto_shrink(false).show(ui, |ui| for (i, s) in self.queue.iter().enumerate().skip(self.at) {
+            let row = Row { number: Some(i - self.at + 1), title: &s.title, sub: &s.artist, thumb: s.thumb.as_deref(), round: false, now: i == self.at, song: None };
             if self.row(ui, ui.available_width(), row, &mut menu) { act = Some(Act::Jump(i)) }
         });
         act

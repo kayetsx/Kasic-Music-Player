@@ -192,9 +192,22 @@ fn lrclib(song: &Song, length: Duration) -> Option<Lyrics> {
     let timed = |h: &&Value| h["syncedLyrics"].as_str().is_some_and(|s| !s.trim().is_empty());
     // names alone can match a cover or a remix, so prefer a hit as long as this song
     let close: Vec<&Value> = hits.iter().filter(|h| length.is_zero() || (h["duration"].as_f64().unwrap_or(0.0) - length.as_secs_f64()).abs() <= 3.0).collect();
-    let best = close.iter().copied().find(timed).or(close.first().copied()).or_else(|| hits.iter().find(timed))?;
+    let best = agreed(&close).or(close.first().copied()).or_else(|| hits.iter().find(timed))?;
     let lines = if timed(&best) { parse_lrc(best["syncedLyrics"].as_str()?) } else { untimed(best["plainLyrics"].as_str()?) };
     Some(Lyrics { lines, credit: vec![("Lyrics from LRCLIB".into(), "https://lrclib.net".into())] })
+}
+
+/// The timing most uploads share: some carry the album version's times under an acoustic one's name.
+fn agreed<'a>(hits: &[&'a Value]) -> Option<&'a Value> {
+    let ends: Vec<_> = hits.iter().filter_map(|h| {
+        let lines = parse_lrc(h["syncedLyrics"].as_str()?);
+        let mut sung = lines.iter().filter(|l| !l.text.trim().is_empty()).filter_map(|l| l.at);
+        let first = sung.next()?;
+        Some((*h, first, sung.next_back().unwrap_or(first)))
+    }).collect();
+    let near = |a: Duration, b: Duration| a.abs_diff(b).as_secs_f32() < 1.0;
+    // the last of equals wins, so from the back: LRCLIB's own order decides
+    ends.iter().rev().max_by_key(|a| ends.iter().filter(|b| near(a.1, b.1) && near(a.2, b.2)).count()).map(|e| e.0)
 }
 
 fn youtube(song: &Song) -> Option<Lyrics> { Some(Lyrics { lines: untimed(&yt::lyrics(&song.id)?), credit: vec![("Lyrics from YouTube Music".into(), format!("https://music.youtube.com/watch?v={}", song.id))] }) }
@@ -311,6 +324,17 @@ mod tests {
             let (m, whole) = google(&untimed(text), "id").unwrap();
             assert!(whole && m[1].is_empty() && !m[2].is_empty(), "{m:?}");
         }
+    }
+    #[test] fn the_timing_most_agree_on() {
+        let hit = |id: u32, lrc: &str| json!({"id": id, "syncedLyrics": lrc});
+        let (album, acoustic) = ("[00:00.61] I'm\n[03:24.62] And", "[00:04.75]I'm\n[03:46.41]And\n[03:50.00]");
+        let hits = [hit(1, album), hit(2, acoustic), hit(3, album), hit(4, "[00:04.90] I'm\n[03:46.00] And"), hit(5, acoustic), json!({"id": 6, "syncedLyrics": null})];
+        let id = |some: &[usize]| agreed(&some.iter().map(|&i| &hits[i]).collect::<Vec<_>>()).map(|h| h["id"].as_u64().unwrap());
+        assert_eq!((id(&[0, 1, 2, 3, 4, 5]), id(&[0, 1]), id(&[5])), (Some(2), Some(1), None));
+    }
+    #[test] #[ignore] fn live_acoustic() {
+        let song = Song { id: String::new(), title: "Mr. Loverman (Acoustic)".into(), artist: "Ricky Montgomery".into(), thumb: None };
+        assert!(lrclib(&song, Duration::from_secs(238)).unwrap().lines[0].at.unwrap().as_secs() == 4);
     }
     #[test] fn formats() {
         assert_eq!(parse_lrc("[ar:x]\n[01:02.50] Hi"), [Line { at: Some(Duration::from_millis(62500)), text: "Hi".into(), words: vec![] }]);

@@ -735,7 +735,8 @@ private fun LineSwitch(label: String, on: Boolean, busy: Boolean, set: (Boolean)
 
 @Composable
 fun QueueView(n: Now, c: MediaController) {
-    val list = rememberLazyListState(n.index.coerceAtLeast(0))
+    // played songs leave the list; Previous still finds them
+    val from = n.index.coerceAtLeast(0)
     val after = n.count - n.index - 1
     var moving by remember { mutableStateOf<Int?>(null) }
     var offset by remember { mutableFloatStateOf(0f) }
@@ -746,8 +747,9 @@ fun QueueView(n: Now, c: MediaController) {
         if (after > 0) TextButton({ c.removeMediaItems(n.index + 1, n.count) }) { Text("Clear queue", color = Dim) }
     }
     if (after == 0) Text("Nothing queued after this song. Use a song's \u22EE menu to add one.", Modifier.padding(vertical = 8.dp), color = Dim, style = MaterialTheme.typography.bodySmall)
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
-        items(n.count) { i ->
+    LazyColumn(Modifier.fillMaxSize()) {
+        items((n.count - from).coerceAtLeast(0)) { row ->
+            val i = from + row
             if (i >= c.mediaItemCount) return@items // n is up to 300 ms old: the queue may be shorter by now
             val item = c.getMediaItemAt(i)
             val playing = i == n.index
@@ -756,7 +758,7 @@ fun QueueView(n: Now, c: MediaController) {
                 .clickable { c.seekTo(i, 0) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(34.dp)) {
                     if (playing) EqBars(n.playing)
-                    else Text("%02d".format(i + 1), style = Numeral)
+                    else Text("%02d".format(row), style = Numeral)
                 }
                 Art(item.mediaMetadata.artworkUri, Modifier.size(42.dp))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -765,10 +767,10 @@ fun QueueView(n: Now, c: MediaController) {
                 }
                 if (!playing) IconButton({ c.removeMediaItem(i) }) { Ico(Ic.Close, "Remove from queue", Modifier.size(18.dp), tint = Dim) }
                 // drag the handle up or down to move the song
-                Box(Modifier.size(40.dp).pointerInput(i, n.count) {
+                if (!playing) Box(Modifier.size(40.dp).pointerInput(i, n.count) {
                     var dy = 0f
                     detectVerticalDragGestures(onDragStart = { dy = 0f; moving = i }, onDragEnd = {
-                        val to = (i + kotlin.math.round(dy / rowPx).toInt()).coerceIn(0, n.count - 1)
+                        val to = (i + kotlin.math.round(dy / rowPx).toInt()).coerceIn(from + 1, n.count - 1)
                         if (to != i) c.moveMediaItem(i, to)
                         moving = null; offset = 0f
                     }, onDragCancel = { moving = null; offset = 0f }) { _, d -> dy += d; offset = dy }
@@ -822,8 +824,8 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
 
 /** What this version brings, shown once after an update. Rewrite for every release. */
 private val NEWS = listOf(
-    "Karaoke" to "Much faster, with a lighter model: it downloads 30 MB once. On slower phones the singer still stays for the first part of a new song.",
-    "Chords" to "They show up within seconds.",
+    "Fixes" to "Karaoke and chords no longer stop when you skip back and forth. Lyrics that showed codes instead of letters are readable, and acoustic versions stay in step. Played songs leave the queue.",
+    "Karaoke and chords" to "Much faster since 0.5.1. Karaoke downloads a lighter model once, 30 MB.",
     "Key" to "Move a song and its chords higher or lower to sing or play along, and back to normal. Under Lyrics.",
 )
 

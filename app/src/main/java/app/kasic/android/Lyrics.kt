@@ -82,10 +82,19 @@ object Lyrics {
         val hasSynced = { o: JSONObject -> o.optString("syncedLyrics").let { it.isNotBlank() && it != "null" } }
         // names alone can match a cover or a remix, so prefer a hit as long as this song
         val close = all.filter { durationMs <= 0 || abs(it.optDouble("duration", 0.0) * 1000 - durationMs) <= 3000 }
-        val best = close.firstOrNull(hasSynced) ?: close.firstOrNull() ?: all.firstOrNull(hasSynced) ?: return null
+        val best = agreed(close.filter(hasSynced)) ?: close.firstOrNull() ?: all.firstOrNull(hasSynced) ?: return null
         val lines = if (hasSynced(best)) parseLrc(best.optString("syncedLyrics"))
         else best.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }?.lines()?.map { LyricLine(-1, it) } ?: return null
         return lines.takeIf { it.isNotEmpty() }?.let { SongLyrics(it, listOf("Lyrics from LRCLIB" to "https://lrclib.net")) }
+    }
+
+    /** The timing most uploads share: some carry the album version's times under an acoustic one's name. */
+    internal fun agreed(hits: List<JSONObject>): JSONObject? {
+        val ends = hits.mapNotNull { hit ->
+            val sung = parseLrc(hit.optString("syncedLyrics")).filter { it.text.isNotBlank() }
+            if (sung.isEmpty()) null else Triple(hit, sung.first().ms, sung.last().ms)
+        }
+        return ends.maxByOrNull { a -> ends.count { abs(a.second - it.second) < 1000 && abs(a.third - it.third) < 1000 } }?.first
     }
 
     // --- YouTube Music's own Lyrics tab: words only ---

@@ -43,7 +43,7 @@ This is the Android app. What the Windows app does, and how to build it, is in [
 From a computer, with USB debugging on:
 
 ```sh
-adb install -r kasic-0.5.1.apk
+adb install -r kasic-0.5.2.apk
 ```
 
 ## Build

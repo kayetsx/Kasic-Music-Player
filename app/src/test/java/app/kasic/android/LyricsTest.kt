@@ -26,6 +26,16 @@ class LyricsTest {
         assertEquals(listOf("Lyrics from Unison" to "https://unison.betterlyrics.org/song/mine"), Lyrics.unisonCredit(JSONObject("{}"), "mine"))
     }
 
+    @Test fun theTimingMostAgreeOn() {
+        fun hit(id: Int, lrc: String) = org.json.JSONObject().put("id", id).put("syncedLyrics", lrc)
+        val album = "[00:00.61] I'm\n[03:24.62] And"
+        val acoustic = "[00:04.75]I'm\n[03:46.41]And\n[03:50.00]"
+        val hits = listOf(hit(1, album), hit(2, acoustic), hit(3, album), hit(4, "[00:04.90] I'm\n[03:46.00] And"), hit(5, acoustic))
+        assertEquals(2, Lyrics.agreed(hits)!!.getInt("id"))
+        assertEquals(1, Lyrics.agreed(hits.take(2))!!.getInt("id"))
+        assertEquals(null, Lyrics.agreed(emptyList()))
+    }
+
     @Test fun formats() {
         assertEquals(listOf(LyricLine(62_500, "hello"), LyricLine(0, "")), Lyrics.parseLrc("[01:02.50] hello\n[00:00.00]\nnot a line"))
         assertEquals(62_500L, Lyrics.ttmlTime("00:01:02.500"))

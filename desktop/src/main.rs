@@ -55,6 +55,8 @@ struct App {
     ahead: Vec<View>,
     query: String,
     queue: Vec<Song>,
+    /// The songs autoplay put in the queue: what the listener adds goes before them.
+    radio: std::collections::HashSet<String>,
     at: usize,
     ids: u64,
     song_id: u64,
@@ -178,7 +180,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         App {
             ctx: ctx.clone(), tx, rx, art: art::Art::new(ctx), player: Default::default(), views: vec![], ahead: vec![], query: String::new(),
-            queue: vec![], at: 0, ids: 0, song_id: 0, queue_id: 0, length: Duration::ZERO, loading: false, error: None,
+            queue: vec![], radio: Default::default(), at: 0, ids: 0, song_id: 0, queue_id: 0, length: Duration::ZERO, loading: false, error: None,
             lyrics: None, lyric_line: None, side: None, muted: None, repeat: false, settings: Default::default(), drag: None,
             saved, unsaved: None, extras: [None, None], extras_for: [0; 2], chords: None, chords_for: 0, extra_pressed: false, downloading: false, romanizer: None, wanted: Default::default(), started: None, resume: None, resumed: None, failed: 0, hearted: 0, hold: false, session: Session::default(), media: None, host_now: None,
             invite: String::new(), peeked: String::new(), web: None, signing_in: false, account: None, notice: None, light: None,
@@ -277,7 +279,7 @@ impl App {
         let same = self.player.loaded() || self.loading;
         let same = same && self.queue.get(self.at).is_some_and(|s| s.id == songs[now.index].id);
         (self.queue, self.at, self.host_now) = (songs, now.index, Some(now));
-        if !same { self.queue_id = self.id(); self.start(); return }
+        if !same { self.queue_id = self.id(); self.radio.clear(); self.start(); return }
         if let Some(play) = turn && self.player.loaded() && !self.player.finished() && self.player.playing() != play { self.error = self.player.toggle().err() }
         // the host plays the song again
         if self.player.finished() && now.playing && self.session.expected(now) + 2.0 < self.length.as_secs_f64() { self.error = self.player.restart().err() }
@@ -309,10 +311,15 @@ impl App {
             Act::Forward => self.views.extend(self.ahead.pop()),
             Act::Shuffle => if self.at + 1 < self.queue.len() { shuffle(&mut self.queue[self.at + 1..]) },
             Act::Reload => { self.art.retry(); if let Some(v) = self.views.pop() { self.open(v.place) } }
-            Act::Play(songs, at) => { self.queue_id = self.id(); (self.queue, self.at) = (songs, at); self.start() }
+            Act::Play(songs, at) => { self.queue_id = self.id(); self.radio.clear(); (self.queue, self.at) = (songs, at); self.start() }
             Act::Jump(at) => { self.at = at; self.start() }
-            Act::Next(s) if !self.queue.is_empty() => self.queue.insert(self.at + 1, s),
-            Act::Queue(s) if !self.queue.is_empty() => self.queue.push(s),
+            Act::Next(s) if !self.queue.is_empty() => { self.tell(format!("Plays next: {}", s.title)); self.radio.remove(&s.id); self.queue.insert(self.at + 1, s) }
+            Act::Queue(s) if !self.queue.is_empty() => {
+                self.tell(format!("Added to queue: {}", s.title));
+                let ahead = self.queue.iter().skip(self.at + 1).take_while(|q| !self.radio.contains(&q.id)).count();
+                self.radio.remove(&s.id);
+                self.queue.insert(self.at + 1 + ahead, s)
+            }
             Act::Next(s) | Act::Queue(s) => self.act(Act::Play(vec![s], 0)),
             Act::Skip => self.next_song(),
             // like every player: the first press goes to the start of the song
@@ -375,7 +382,11 @@ impl App {
             Msg::Karaoke(Err(e)) => { self.saved.tune.karaoke = false; self.player.tune.set(self.saved.tune); self.tell(e) }
             Msg::Karaoke(Ok(())) => {}
             Msg::Ended(token) => self.session.set_ended(token),
-            Msg::Radio(id, Ok(songs)) if id == self.queue_id && self.saved.autoplay => self.queue.extend(yt::new_songs(&self.queue, songs)),
+            Msg::Radio(id, Ok(songs)) if id == self.queue_id && self.saved.autoplay => {
+                let more = yt::new_songs(&self.queue, songs);
+                self.radio.extend(more.iter().map(|s| s.id.clone()));
+                self.queue.extend(more)
+            }
             // no internet just then: ask again while it's still the last song
             Msg::Radio(id, Err(_)) if id == self.queue_id && self.saved.autoplay && self.at + 1 == self.queue.len() && self.session.role != Some(Role::Guest) => {
                 let video = self.queue[self.at].id.clone();
@@ -432,7 +443,7 @@ impl App {
                 Ask::Follow { songs, now, turn } => self.follow(songs, now, turn),
                 // enough songs for a day: nobody can fill this PC's memory
                 Ask::Add { .. } if self.queue.len() >= 500 => {}
-                Ask::Add { song, next, from } => { self.tell(format!("{from} added: {}", song.title)); self.act(if next { Act::Next(song) } else { Act::Queue(song) }) }
+                Ask::Add { song, next, from } => { let text = format!("{from} added: {}", song.title); self.act(if next { Act::Next(song) } else { Act::Queue(song) }); self.tell(text) }
                 Ask::Knock => if self.on_stage() { self.tell("Someone wants to listen along. Close the lyrics to let them in") } else { self.side = Some(Side::Together) },
             }
         }
@@ -574,6 +585,15 @@ mod tests {
         app.remove_downloads();
         app.receive(Msg::Saved(song("a"), Ok(Duration::from_secs(1)))); // was on its way
         assert!(app.saved.downloads.is_empty() && !app.downloading);
+    }
+
+    #[test] fn added_songs_go_before_the_radio() {
+        let mut app = app();
+        app.saved.autoplay = true;
+        app.receive(Msg::Radio(app.queue_id, Ok(["r", "x"].map(song).into())));
+        for add in [Act::Queue(song("c")), Act::Queue(song("x")), Act::Next(song("n"))] { app.act(add) }
+        assert_eq!(app.queue.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "n", "b", "c", "x", "r", "x"]);
+        assert_eq!(app.notice.as_ref().unwrap().0, "Plays next: n");
     }
 
     #[test] fn a_song_that_wont_play_is_skipped() {
