@@ -16,11 +16,9 @@ object Likes {
     private fun load() {
         if (loaded) return
         loaded = true
-        val ids = prefs.getStringSet("ids", emptySet())!!
-        ids.forEach { liked[it] = true }
-        // versions up to 0.5.2 didn't keep them apart: signed out, count them all as unsent
-        unsent += prefs.getStringSet("unsent", null) ?: if (Account.signedIn) emptySet() else ids
-        store()
+        prefs.getStringSet("ids", emptySet())!!.forEach { liked[it] = true }
+        // likes from before 0.5.3 aren't in here: they may be another account's, so they are never sent
+        unsent += prefs.getStringSet("unsent", emptySet())!!
     }
 
     private fun store() = prefs.edit().putStringSet("ids", liked.keys.toSet()).putStringSet("unsent", unsent.toSet()).apply()

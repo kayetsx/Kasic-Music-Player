@@ -1,5 +1,5 @@
 //! What Kasic keeps on this PC, in %LOCALAPPDATA%\Kasic: settings, likes, downloads, and the sign-in, encrypted by Windows for this user.
-use crate::{account, tune::{MOST, Tune}, yt::Song};
+use crate::{tune::{MOST, Tune}, yt::Song};
 use serde_json::{Value, json};
 use std::{collections::{HashSet, VecDeque}, fs, io::{ErrorKind, Write}, path::{Path, PathBuf}, ptr, thread, time::Duration};
 use windows_sys::Win32::{Foundation::LocalFree, Globalization::GetUserDefaultLocaleName, Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData}};
@@ -94,8 +94,8 @@ impl Saved {
             output: v["output"].as_str().map(Into::into),
             tune: Tune { bands: std::array::from_fn(|i| (v["bands"][i].as_f64().unwrap_or(0.0) as f32).clamp(-MOST, MOST)), mono: v["mono"] == true, karaoke: false, key: 0 },
             likes: list("likes").filter_map(|i| Some(i.as_str()?.to_string())).collect(),
-            // versions up to 0.4.2 didn't keep them apart: signed out, count them all as unsent
-            unsent: list(if v["unsent"].is_array() || account::signed_in() { "unsent" } else { "likes" }).filter_map(|i| Some(i.as_str()?.to_string())).collect(),
+            // likes from before 0.4.3 aren't in here: they may be another account's, so they are never sent
+            unsent: list("unsent").filter_map(|i| Some(i.as_str()?.to_string())).collect(),
             downloads: list("downloads").filter_map(|d| Some((song(d)?, Duration::from_secs(d["seconds"].as_u64()?)))).collect(),
             getting: list("getting").filter_map(song).collect(),
             locked: false,
@@ -196,7 +196,8 @@ mod tests {
         let path = dir.join("settings.json");
         assert!(Saved::load_from(&path).1.is_none()); // the first start
         fs::write(&path, r#"{"likes":["a"]}"#).unwrap();
-        assert_eq!(Saved::load_from(&path).0.likes.len(), 1);
+        let old = Saved::load_from(&path).0; // before 0.4.3: kept, never sent
+        assert_eq!((old.likes.len(), old.unsent.len()), (1, 0));
         fs::write(&path, r#"{"likes":["a""#).unwrap();
         assert!(Saved::load_from(&path).1.is_some() && !path.exists());
         assert_eq!(fs::read(dir.join("settings.bad.json")).unwrap(), br#"{"likes":["a""#);

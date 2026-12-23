@@ -840,7 +840,7 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
 private val NEWS = listOf(
     "Sideways" to "Turn your phone and the player shows the cover, lyrics or queue beside the controls. Covers no longer fill the screen.",
     "Listen together" to "If a song can't play on your phone, the music comes back when the host moves on.",
-    "Fixes" to "Without a connection, you can still open your downloads from Library. Songs you liked before signing in keep their heart and go to your account. Lyrics no longer follow the timing of another version. The clock is readable in the light theme, and large text fits. Chords and karaoke no longer download very long mixes.",
+    "Fixes" to "Without a connection, you can still open your downloads from Library. Songs you like before signing in keep their heart and go to your account. Lyrics no longer follow the timing of another version. The clock is readable in the light theme, and large text fits. Chords and karaoke no longer download very long mixes.",
 )
 
 /** This version's name if the app was updated (not freshly installed) since it last opened, else null. Remembers that it asked. */
