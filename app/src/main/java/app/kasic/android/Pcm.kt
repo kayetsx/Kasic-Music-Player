@@ -74,7 +74,8 @@ class Pcm(val file: File, val rate: Int, val length: Int, private val split: Int
             // the song before is enough
             dir.listFiles().orEmpty().groupBy { it.name.substringBefore(".") }.values.sortedByDescending { f -> f.maxOf { it.lastModified() } }
                 .filterIndexed { i, f -> i > 0 || f[0].name.startsWith(r.id) }.flatten().forEach { it.delete() }
-            val packed = File(dir, "${r.id}.packed")
+            // a name of its own: the same song's last reading may still be on its way out, and deletes its file
+            val packed = File.createTempFile("${r.id}.", ".packed", dir)
             try {
                 val player = Downloads.player ?: error("The player isn't ready yet: try again in a moment")
                 val all = Downloads.eachSource(url) { again ->

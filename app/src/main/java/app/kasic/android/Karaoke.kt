@@ -102,7 +102,7 @@ object Karaoke {
         while (current()) {
             val left = (0 until parts).filter { t.done[it] == 0 }
             show(if (left.isEmpty()) null else 100 * (parts - left.size) / parts)
-            if (left.isEmpty()) { File(cache, "$id.done").createNewFile(); Thread.sleep(300); continue }
+            if (left.isEmpty()) { File(cache, "$id.done").createNewFile(); while (current()) Thread.sleep(300); return }
             val part = next(left, parts, (moment / KaraokeModel.PART).toInt(), pace, last)
             if (!pcm.await(part * KaraokeModel.PART - KaraokeModel.EDGE, (part + 1) * KaraokeModel.PART + KaraokeModel.EDGE, current)) return
             val began = System.nanoTime()

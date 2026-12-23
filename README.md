@@ -24,7 +24,7 @@ This is the Android app. What the Windows app does, and how to build it, is in [
 - **Explore** new releases, charts, moods and genres
 - **Synced lyrics** that follow the song line by line (Unison, LRCLIB, YouTube Music)
 - **Romanize and Translate**: a line in Latin letters, made on the phone, and one in your phone's language under each lyric line
-- **Karaoke and Chords**: takes the singer out of any song, and shows the guitar chords above the words with how to hold them. Both are made on the phone; Karaoke downloads its model once (30 MB)
+- **Karaoke and Chords**: takes the singer out of any song, and shows the guitar chords above the words with how to hold them. Both are made on the phone; Karaoke downloads its model once (30 MB). **Key** moves a song and its chords higher or lower, at the same speed
 - **Downloads** for offline listening, with live progress, started again if Android closes the app
 - **Listen together**: share an invite link and play the same song at the same moment on several phones. The host chooses who gets in (or lets anyone with the link in), and guests can add songs to the host's queue
 - **Up next** queue: drag to reorder, remove songs, radio keeps it going
@@ -80,7 +80,7 @@ Kasic for Windows, written in Rust, is in [`desktop/`](desktop/README.md).
 
 ## Contributing
 
-Issues and pull requests are welcome. Keep changes small and focused, and check that `./gradlew assembleDebug` passes. Some ideas:
+Issues and pull requests are welcome. Keep changes small and focused, and check that `./gradlew testDebugUnitTest assembleDebug` passes (for the Windows app: `cargo test` in `desktop/`). Some ideas:
 
 - HLS fallback for networks where YouTube cuts stream files short
 - Translations

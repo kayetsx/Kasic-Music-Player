@@ -730,8 +730,8 @@ impl App {
         let all = ui.max_rect();
         let steady = ui.opacity();
         ui.multiply_opacity(appear(ui, "song", self.song_id, 0.5));
-        // room for a second line of switches in a narrow window, and for the chords
-        let (over, under) = (if all.width() < 1300.0 { 40.0 } else { 0.0 }, if self.saved.chords { 130.0 } else { 0.0 });
+        // room for the switches, and for the chords
+        let (over, under) = (20.0, if self.saved.chords { 130.0 } else { 0.0 });
         let side = (all.width() * 0.33).min(all.height() - 150.0 - over - under).max(120.0);
         let cover = Rect::from_center_size(pos2(all.left() + all.width() * 0.222, all.center().y - 32.0 + (over - under) / 2.0), vec2(side, side));
         self.art.paint(ui, song.thumb.as_deref(), cover, false);
@@ -747,7 +747,7 @@ impl App {
         ui.set_opacity(steady);
         let corner = Rect::from_min_size(all.min + vec2(12.0, 10.0), vec2(34.0, 34.0));
         if ui.scope_builder(UiBuilder::new().max_rect(corner), |ui| icon(ui, sign::DOWN, "Close the lyrics", true, false)).inner { self.side = None }
-        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(corner.right_top() + vec2(6.0, 2.0), vec2((all.width() * 0.445 - 58.0).max(300.0), 30.0))).layout(Layout::left_to_right(Align::Center).with_main_wrap(true)), |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(corner.right_top() + vec2(6.0, 2.0), vec2(all.width() - 58.0 - BUTTONS, 30.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             let mut sound = false;
             let (got, preparing) = (crate::karaoke::GOT.load(std::sync::atomic::Ordering::Relaxed), self.player.preparing());
             if preparing { ui.ctx().request_repaint_after(Duration::from_millis(250)) }
@@ -766,19 +766,22 @@ impl App {
             }
             if sound { act = Some(Act::Sing) }
             // easier to sing, or to play: with the chords
-            if (960.0..1300.0).contains(&all.width()) { ui.end_row() }
             let mut to = key;
-            let pill = |ui: &mut Ui, text: &str, on: bool, hint: &str| {
-                let (fill, ink) = if on { (Color32::from_white_alpha(225), Color32::BLACK) } else { (Color32::from_white_alpha(26), Color32::WHITE) };
-                ui.add(egui::Button::new(RichText::new(text).font(bold(13.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint).clicked()
-            };
-            if pill(ui, "−", false, "The song and its chords half a tone lower") { to = (key - 1).max(-6) }
-            if pill(ui, &if key == 0 { "Key".into() } else { format!("Key {key:+}") }, key != 0, "Back to the song's own key") { to = 0 }
-            if pill(ui, "+", false, "The song and its chords half a tone higher") { to = (key + 1).min(6) }
+            // one pill with three buttons
+            egui::Frame::new().fill(Color32::from_white_alpha(26)).corner_radius(15.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let part = |ui: &mut Ui, text: &str, on: bool, hint: &str| {
+                    let (fill, ink) = if on { (Color32::from_white_alpha(225), Color32::BLACK) } else { (Color32::TRANSPARENT, Color32::WHITE) };
+                    ui.add(egui::Button::new(RichText::new(text).font(bold(13.0)).color(ink)).fill(fill)).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint).clicked()
+                };
+                if part(ui, "−", false, "The song and its chords half a tone lower") { to = (key - 1).max(-6) }
+                if part(ui, &if key == 0 { "Key".into() } else { format!("Key {key:+}") }, key != 0, "Back to the song's own key") { to = 0 }
+                if part(ui, "+", false, "The song and its chords half a tone higher") { to = (key + 1).min(6) }
+            });
             if to != key { self.saved.tune.key = to; self.player.tune.set(self.saved.tune) }
         });
 
-        let words = Rect::from_min_max(pos2(all.left() + all.width() * 0.445, all.top() + 34.0), pos2(all.right() - all.width() * 0.045, all.bottom()));
+        let words = Rect::from_min_max(pos2(all.left() + all.width() * 0.445, all.top() + 52.0), pos2(all.right() - all.width() * 0.045, all.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(words), |ui| {
             ui.multiply_opacity(appear(ui, "words", (self.song_id, self.lyrics.is_some()), 0.5));
             let quiet = |ui: &mut Ui, text: &str| ui.painter().text(words.left_center(), Align2::LEFT_CENTER, text, bold(20.0), Color32::from_white_alpha(170));
@@ -965,7 +968,7 @@ const BUTTONS: f32 = 138.0;
 /// A strip along the top that moves the window, like a title bar. Over the lyrics it starts after their switches.
 fn grip(ui: &Ui, id: &str, height: f32) {
     let all = ui.ctx().content_rect();
-    let strip = Rect::from_min_max(all.min + vec2(if height >= 40.0 { 0.0 } else if all.width() < 1300.0 { 430.0 } else { 620.0 }, 0.0), pos2(all.right(), all.top() + height));
+    let strip = Rect::from_min_max(all.min + vec2(if height < 40.0 { 620.0 } else { 0.0 }, 0.0), pos2(all.right(), all.top() + height));
     let r = ui.interact(strip, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG);
     if r.double_clicked() { ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui))) }
     else if r.drag_started_by(egui::PointerButton::Primary) { ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag) }

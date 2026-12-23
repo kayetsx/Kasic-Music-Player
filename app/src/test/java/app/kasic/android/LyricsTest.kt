@@ -32,5 +32,6 @@ class LyricsTest {
         assertEquals(12_300L, Lyrics.ttmlTime("12.3s"))
         assertEquals(listOf(LyricLine(1_000, "Hi there")), Lyrics.parseTtml("""<p begin="1.0s" end="2s"><span>Hi</span> <span>there</span></p>"""))
         assertEquals("don't <3 & &lt;", Lyrics.parseTtml("""<p begin="1.0s">don&#39;t &lt;3 &#x26; &amp;lt;</p>""").single().text)
+        assertEquals("한 \uD83C\uDFB5", Lyrics.parseTtml("""<p begin="1.0s">&#54620; &#x1F3B5;&#9999999;</p>""").single().text)
     }
 }
