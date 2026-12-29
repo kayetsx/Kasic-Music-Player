@@ -48,6 +48,21 @@ class InnerTubeTest {
         assertTrue(page.shelves.flatMap { it.items }.any { it.round && it.title == "Shakira" })
     }
 
+    @Test fun pagesGoOnUntilAnEmptyPart() {
+        fun song(id: String) = """{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"$id"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"$id"}]}}}]}}"""
+        val token = """"continuations":[{"nextContinuationData":{"continuation":"t2"}}]"""
+        val a = Item("a", "", null, "a", null, false)
+        val page = Page("", "", null, listOf(Shelf("Songs", listOf(a), ShelfKind.LIST)), next = Next("search", "t1", "v"))
+        val list = InnerTube.adding(JSONObject("""{"continuationContents":{"musicShelfContinuation":{"contents":[${song("b")}],$token}}}"""), page)
+        assertEquals(listOf("a", "b"), list.shelves.single().items.map { it.videoId })
+        assertEquals(Next("search", "t2", "v"), list.next)
+        assertTrue(list.scroll === page.scroll)
+        val home = InnerTube.adding(JSONObject("""{"continuationContents":{"sectionListContinuation":{"contents":[{"musicShelfRenderer":{"title":{"runs":[{"text":"New"}]},"contents":[${song("c")}]}}]}}}"""), page)
+        assertEquals(listOf("Songs", "New"), home.shelves.map { it.title })
+        assertEquals(null, home.next)
+        assertEquals(null, InnerTube.adding(JSONObject("""{"continuationContents":{"musicShelfContinuation":{$token}}}"""), page).next)
+    }
+
     @Test fun playErrorsInPlainWords() {
         assertEquals("This song is age-restricted on YouTube.", friendly("Sign in to confirm your age"))
         assertEquals("This song is age-restricted on YouTube.", friendly("This age-restricted video cannot be watched anonymously"))

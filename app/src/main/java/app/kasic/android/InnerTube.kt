@@ -27,10 +27,13 @@ data class Target(val browseId: String, val params: String? = null)
 
 enum class ShelfKind { CAROUSEL, LIST, GRID }
 data class Shelf(val title: String, val items: List<Item>, val kind: ShelfKind, val more: Target? = null)
-data class Page(val title: String, val subtitle: String, val thumb: String?, val shelves: List<Shelf>, val artist: Boolean = false, val byline: String = "") {
-    /** where the page was scrolled to, so tabs and Back return there */
-    val scroll by lazy { androidx.compose.foundation.lazy.LazyListState() }
-}
+/** Where a page goes on: YouTube sends long ones a part at a time. [visitor] is who it sent the first part to; without it Home ends early. */
+data class Next(val endpoint: String, val token: String, val visitor: String?)
+data class Page(
+    val title: String, val subtitle: String, val thumb: String?, val shelves: List<Shelf>, val artist: Boolean = false, val byline: String = "", val next: Next? = null,
+    /** where the page was scrolled to, so tabs and Back return there, and it stays when more is added */
+    val scroll: Lazy<androidx.compose.foundation.lazy.LazyListState> = lazy { androidx.compose.foundation.lazy.LazyListState() },
+)
 data class AccountInfo(val name: String, val photo: String?)
 
 /** YouTube Music's own web API (the WEB_REMIX client music.youtube.com uses), signed in when [Account] is. */
@@ -39,11 +42,11 @@ object InnerTube {
     private const val VERSION = "1.20260707.12.00" // yt-dlp's 'web_music'
     private val http = OkHttpClient()
 
-    private fun post(endpoint: String, body: JSONObject): JSONObject {
+    private fun post(endpoint: String, body: JSONObject, visitor: String? = null): JSONObject {
         val locale = Locale.getDefault()
         body.put("context", JSONObject().put("client", JSONObject()
             .put("clientName", "WEB_REMIX").put("clientVersion", VERSION)
-            .put("hl", locale.language).put("gl", locale.country.ifEmpty { "US" })))
+            .put("hl", locale.language).put("gl", locale.country.ifEmpty { "US" }).putOpt("visitorData", visitor)))
         val req = okhttp3.Request.Builder()
             .url("$ORIGIN/youtubei/v1/$endpoint?prettyPrint=false")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
@@ -60,10 +63,10 @@ object InnerTube {
         }
     }
 
-    // shortcut: feeds show their first page only (playlists load up to 1,000 songs); add continuation paging if that's missed
     fun browse(t: Target): Page {
         val json = post("browse", JSONObject().put("browseId", t.browseId).apply { t.params?.let { put("params", it) } })
         val page = parsePage(json)
+        if (t.browseId.startsWith("FEmusic_")) return page.copy(next = feedNext(json))
         if (!t.browseId.startsWith("VL")) return page
         // a playlist sends ~100 songs at a time: fetch the rest, up to 1,000
         val more = mutableListOf<Item>()
@@ -84,7 +87,33 @@ object InnerTube {
     /** The token for a playlist's next songs. Only from its own shelf: another one on the page brings songs YouTube suggests adding. */
     internal fun firstMore(json: JSONObject): String? = continuation(findObj(json, "musicPlaylistShelfRenderer"))
 
-    private fun continuation(json: JSONObject?): String? =
+    private fun next(endpoint: String, json: JSONObject, token: String?) =
+        token?.let { Next(endpoint, it, json.optJSONObject("responseContext")?.optString("visitorData")?.ifEmpty { null }) }
+
+    /** Home goes on with more shelves, the library's grid with more covers. */
+    private fun feedNext(json: JSONObject): Next? =
+        next("browse", json, continuation(findObj(json, "sectionListRenderer")?.optJSONArray("continuations")) ?: continuation(findObj(json, "gridRenderer")))
+
+    /** [page] with its next part added. */
+    fun more(page: Page): Page {
+        val next = page.next ?: return page
+        return adding(post(next.endpoint, JSONObject().put("continuation", next.token), next.visitor), page)
+    }
+
+    internal fun adding(json: JSONObject, page: Page): Page {
+        val shelves = parsePage(json).shelves
+        // a part of a list or grid is its items alone: they go on where the last shelf ended
+        val loose = if (shelves.isEmpty()) items(json) else emptyList()
+        val last = page.shelves.lastOrNull()
+        // a part with nothing in it is the end, whatever it says
+        val token = if (shelves.isEmpty() && loose.isEmpty()) null else continuation(json)
+        return page.copy(
+            shelves = if (loose.isEmpty() || last == null) page.shelves + shelves else page.shelves.dropLast(1) + last.copy(items = last.items + loose),
+            next = token?.let { page.next?.copy(token = it) },
+        )
+    }
+
+    private fun continuation(json: Any?): String? =
         (findObj(json, "continuationCommand")?.optString("token") ?: findObj(json, "nextContinuationData")?.optString("continuation"))?.ifEmpty { null }
 
     /** Whether the signed-in account has liked [videoId] (null when YouTube doesn't say). */
@@ -114,8 +143,11 @@ object InnerTube {
     val searchFilters = listOf(null, "EgWKAQIIAWoMEA4QChADEAQQCRAF", "EgWKAQIgAWoMEA4QChADEAQQCRAF", "EgWKAQIYAWoMEA4QChADEAQQCRAF", "EgWKAQIoAWoMEA4QChADEAQQCRAF")
 
     /** YouTube Music's own search: the top result (often the artist), then songs, artists, albums, playlists. */
-    fun search(query: String, params: String? = null): Page =
-        parseSearch(post("search", JSONObject().put("query", query).apply { params?.let { put("params", it) } }))
+    fun search(query: String, params: String? = null): Page {
+        val json = post("search", JSONObject().put("query", query).apply { params?.let { put("params", it) } })
+        // only a filtered search goes on
+        return parseSearch(json).copy(next = if (params == null) null else next("search", json, continuation(findObj(json, "musicShelfRenderer"))))
+    }
 
     internal fun parseSearch(json: JSONObject): Page {
         // Search answers with one result per section, each labelled "Song", "Artist", "Album"...: group them by that label
@@ -189,7 +221,7 @@ object InnerTube {
         val header = findWhere(json) { it.startsWith("music") && it.endsWith("HeaderRenderer") && it != "musicCarouselShelfBasicHeaderRenderer" }
         val artist = findObj(json, "musicImmersiveHeaderRenderer") != null || findObj(json, "musicVisualHeaderRenderer") != null
         val shelves = mutableListOf<Pair<String, JSONObject>>().also { collect(json, shelfKeys, it) }.mapNotNull { (key, shelf) ->
-            val items = mutableListOf<Pair<String, JSONObject>>().also { collect(shelf, itemKeys, it) }.mapNotNull { (k, v) -> parseItem(k, v) }
+            val items = items(shelf)
             if (items.isEmpty()) return@mapNotNull null
             val title = when (key) {
                 "musicCarouselShelfRenderer" -> findObj(shelf.optJSONObject("header"), "title")?.let { runs(it) } ?: ""
@@ -212,6 +244,8 @@ object InnerTube {
             shelves, artist, header?.text("straplineTextOne") ?: "",
         )
     }
+
+    private fun items(json: JSONObject) = mutableListOf<Pair<String, JSONObject>>().also { collect(json, itemKeys, it) }.mapNotNull { (k, v) -> parseItem(k, v) }
 
     private fun parseItem(key: String, o: JSONObject): Item? {
         val nav = o.optJSONObject("navigationEndpoint")

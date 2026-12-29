@@ -131,7 +131,7 @@ mod tests {
     }
     /// Let It Be: C G Am F, over and over.
     #[test] #[ignore] fn live_chords() {
-        let page = crate::yt::open(&crate::yt::Place::Search("the beatles let it be remastered 2009".into())).unwrap();
+        let page = crate::yt::open(&crate::yt::Place::Search("the beatles let it be remastered 2009".into(), 0)).unwrap();
         let song = page.shelves.iter().flat_map(|s| &s.items).find_map(|i| i.song()).unwrap();
         let start = std::time::Instant::now();
         let heard = listen(crate::yt::audio(&song.id).unwrap().0.into()).unwrap();

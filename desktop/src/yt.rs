@@ -15,7 +15,10 @@ pub type Res<T> = Result<T, String>;
 pub struct Song { pub id: String, pub title: String, pub artist: String, pub thumb: Option<String> }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Place { Browse(String, Option<String>), Search(String), Library, Downloads }
+pub enum Place { Browse(String, Option<String>), /** what for, and which of [FILTERS] */ Search(String, usize), Library, Downloads }
+
+/// A search for one kind of thing, as YouTube Music's own chips send it.
+const FILTERS: [(&str, Option<&str>); 5] = [("All", None), ("Songs", Some("EgWKAQIIAWoMEA4QChADEAQQCRAF")), ("Artists", Some("EgWKAQIgAWoMEA4QChADEAQQCRAF")), ("Albums", Some("EgWKAQIYAWoMEA4QChADEAQQCRAF")), ("Playlists", Some("EgWKAQIoAWoMEA4QChADEAQQCRAF"))];
 
 /// Something on a page: a song (video_id, no browse) or a place to open (album, playlist, artist).
 #[derive(Clone, Debug, Default)]
@@ -48,9 +51,12 @@ pub enum Kind {
     List,
 }
 #[derive(Clone, Debug)]
-pub struct Shelf { pub title: String, pub items: Vec<Item>, pub kind: Kind }
+pub struct Shelf { pub title: String, pub items: Vec<Item>, pub kind: Kind, /** YouTube's own page for all of it */ pub more: Option<(String, Option<String>)> }
+/// Where a page goes on: YouTube sends long ones a part at a time. `visitor` is who it sent the first part to; without it Home ends early.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Next { endpoint: &'static str, token: String, visitor: Option<String> }
 #[derive(Clone, Debug, Default)]
-pub struct Page { pub title: String, pub subtitle: String, pub byline: String, pub thumb: Option<String>, pub shelves: Vec<Shelf>, pub chips: Vec<Chip> }
+pub struct Page { pub title: String, pub subtitle: String, pub byline: String, pub thumb: Option<String>, pub shelves: Vec<Shelf>, pub chips: Vec<Chip>, pub next: Option<Next> }
 /// A mood on Home ("Relax", "Focus"...): the same page, for that mood.
 #[derive(Clone, Debug)]
 pub struct Chip { pub name: String, pub place: Place, pub on: bool }
@@ -82,7 +88,10 @@ fn plain(e: ureq::Error) -> String {
 }
 
 fn post(endpoint: &str, mut body: Value) -> Res<Value> {
-    body["context"] = json!({"client": {"clientName": "WEB_REMIX", "clientVersion": WEB_VERSION, "hl": "en"}});
+    // what a continuation brought along stays
+    body["context"]["client"]["clientName"] = json!("WEB_REMIX");
+    body["context"]["client"]["clientVersion"] = json!(WEB_VERSION);
+    body["context"]["client"]["hl"] = json!("en");
     let auth = account::headers(ORIGIN);
     let mut request = HTTP.post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
         .header("User-Agent", FIREFOX).header("Origin", ORIGIN).header("Referer", "https://music.youtube.com/")
@@ -100,13 +109,27 @@ pub fn open(place: &Place) -> Res<Page> {
         Place::Library if !account::signed_in() => Ok(Page::default()),
         Place::Library => open(&Place::Browse("FEmusic_liked_playlists".into(), None)),
         Place::Downloads => Ok(Page::default()), // App fills it in
-        Place::Search(q) => Ok(parse_search(&post("search", json!({"query": q}))?)),
+        Place::Search(q, filter) => {
+            let mut body = json!({"query": q});
+            if let Some(p) = FILTERS[*filter].1 { body["params"] = json!(p) }
+            let reply = post("search", body)?;
+            let mut page = parse_search(&reply);
+            page.chips = FILTERS.iter().enumerate().map(|(i, f)| Chip { name: f.0.into(), place: Place::Search(q.clone(), i), on: i == *filter }).collect();
+            // only a filtered search goes on
+            if *filter > 0 { page.next = next("search", &reply, continuation(find(&reply, "musicShelfRenderer"))) }
+            Ok(page)
+        }
         Place::Browse(id, params) => {
             let mut body = json!({"browseId": id});
             if let Some(p) = params { body["params"] = json!(p) }
             let reply = post("browse", body)?;
             let mut page = parse_page(&reply);
             if id.starts_with("VL") { load_rest(&reply, &mut page) }
+            // Home goes on with more shelves, the library's grid with more covers
+            if id.starts_with("FEmusic_") {
+                let token = continuation(find(&reply, "sectionListRenderer").map(|s| &s["continuations"])).or_else(|| continuation(find(&reply, "gridRenderer")));
+                page.next = next("browse", &reply, token);
+            }
             // an album's tracks carry no art or artist of their own
             if id.starts_with("MPRE") {
                 for it in page.shelves.iter_mut().filter(|s| s.kind == Kind::List).flat_map(|s| &mut s.items) {
@@ -117,6 +140,29 @@ pub fn open(place: &Place) -> Res<Page> {
             Ok(page)
         }
     }
+}
+
+fn next(endpoint: &'static str, reply: &Value, token: Option<String>) -> Option<Next> {
+    Some(Next { endpoint, token: token?, visitor: string(&reply["responseContext"]["visitorData"]) })
+}
+
+/// The next part of a page, for [Page::add].
+pub fn more(next: &Next) -> Res<Page> {
+    let mut body = json!({"continuation": next.token});
+    if let Some(v) = &next.visitor { body["context"]["client"]["visitorData"] = json!(v) }
+    Ok(parse_part(&post(next.endpoint, body)?, next))
+}
+
+fn parse_part(reply: &Value, before: &Next) -> Page {
+    let mut shelves = parse_page(reply).shelves;
+    if shelves.is_empty() {
+        // a part of a list or grid is its items alone
+        let items = parse_items(reply);
+        // a part with nothing in it is the end, whatever it says
+        if items.is_empty() { return Page::default() }
+        shelves.push(Shelf { title: String::new(), items, kind: Kind::List, more: None });
+    }
+    Page { shelves, next: continuation(Some(reply)).map(|token| Next { token, ..before.clone() }), ..Default::default() }
 }
 
 /// A playlist sends about 100 songs at a time: fetch the rest, up to 1,000.
@@ -290,10 +336,10 @@ fn parse_search(reply: &Value) -> Page {
     }
     groups.sort_by_key(|(_, items)| if items[0].round { 0 } else if items[0].video_id.is_some() { 1 } else { 2 });
     let mut page = parse_page(reply);
-    let grouped = groups.into_iter().map(|(title, items)| Shelf { title, kind: if items[0].video_id.is_some() { Kind::List } else { Kind::Cards }, items });
+    let grouped = groups.into_iter().map(|(title, items)| Shelf { title, kind: if items[0].video_id.is_some() { Kind::List } else { Kind::Cards }, items, more: None });
     page.shelves = grouped.chain(page.shelves).collect();
     if let Some(top) = find(reply, "musicCardShelfRenderer").and_then(top_result) {
-        page.shelves.insert(0, Shelf { title: "Top result".into(), items: vec![top], kind: Kind::List });
+        page.shelves.insert(0, Shelf { title: "Top result".into(), items: vec![top], kind: Kind::List, more: None });
     }
     page
 }
@@ -316,6 +362,14 @@ fn top_result(card: &Value) -> Option<Item> {
 fn explicit(o: &Value) -> bool { ["badges", "subtitleBadges"].iter().any(|k| collect_str(&o[*k], "iconType").contains(&"MUSIC_EXPLICIT_BADGE")) }
 
 impl Page {
+    /// Goes on with the part that came after.
+    pub fn add(&mut self, part: Page) {
+        for s in part.shelves {
+            match self.shelves.last_mut() { Some(last) if s.title.is_empty() => last.items.extend(s.items), _ => self.shelves.push(s) }
+        }
+        self.next = part.next;
+    }
+
     /// Without the songs marked E. Albums and playlists stay: they may hold others.
     pub fn clean(mut self) -> Self {
         for s in &mut self.shelves { s.items.retain(|i| !i.explicit || i.browse.is_some()) }
@@ -324,10 +378,13 @@ impl Page {
     }
 }
 
+fn parse_items(v: &Value) -> Vec<Item> {
+    collect(v, &["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer", "musicNavigationButtonRenderer"]).into_iter().filter_map(|(k, v)| parse_item(k, v)).collect()
+}
+
 fn parse_page(reply: &Value) -> Page {
     let shelves = collect(reply, &["musicCarouselShelfRenderer", "musicShelfRenderer", "musicPlaylistShelfRenderer", "gridRenderer"]).into_iter().filter_map(|(key, shelf)| {
-        let items: Vec<Item> = collect(shelf, &["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer", "musicNavigationButtonRenderer"])
-            .into_iter().filter_map(|(k, v)| parse_item(k, v)).collect();
+        let items = parse_items(shelf);
         if items.is_empty() { return None }
         let title = match key {
             "musicCarouselShelfRenderer" => find(&shelf["header"], "title").map(text).unwrap_or_default(),
@@ -340,7 +397,8 @@ fn parse_page(reply: &Value) -> Page {
             "gridRenderer" => Kind::Grid,
             _ => Kind::List,
         };
-        Some(Shelf { title, items, kind })
+        let more = find(&shelf["header"], "browseEndpoint").and_then(target);
+        Some(Shelf { title, items, kind, more })
     }).collect();
     let chips = collect(reply, &["chipCloudChipRenderer"]).into_iter().filter_map(|(_, c)| {
         let on = c["isSelected"] == true;
@@ -350,7 +408,7 @@ fn parse_page(reply: &Value) -> Page {
     let header = find_where(reply, &|k| k.starts_with("music") && k.ends_with("HeaderRenderer") && k != "musicCarouselShelfBasicHeaderRenderer");
     let Some(h) = header else { return Page { shelves, chips, ..Default::default() } };
     let subtitle = ["straplineTextOne", "subtitle", "secondSubtitle"].map(|k| text(&h[k])).into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join(" • ");
-    Page { title: text(&h["title"]), subtitle, byline: text(&h["straplineTextOne"]), thumb: art_in(h), shelves, chips }
+    Page { title: text(&h["title"]), subtitle, byline: text(&h["straplineTextOne"]), thumb: art_in(h), shelves, chips, next: None }
 }
 
 fn parse_item(key: &str, o: &Value) -> Option<Item> {
@@ -496,10 +554,37 @@ mod tests {
         let badge = json!([{"musicInlineBadgeRenderer": {"icon": {"iconType": "MUSIC_EXPLICIT_BADGE"}}}]);
         let song = |id: &str, badges: Value| parse_item("musicResponsiveListItemRenderer", &json!({"badges": badges, "playlistItemData": {"videoId": id},
             "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": id}]}}}]})).unwrap();
-        let shelf = |items| Shelf { title: String::new(), items, kind: Kind::List };
+        let shelf = |items| Shelf { title: String::new(), items, kind: Kind::List, more: None };
         let page = Page { shelves: vec![shelf(vec![song("a", badge.clone()), song("b", Value::Null)]), shelf(vec![song("c", badge)])], ..Default::default() }.clean();
         assert_eq!(page.shelves.len(), 1);
         assert_eq!(songs(&page)[0].id, "b");
+    }
+
+    #[test] fn pages_go_on_until_an_empty_part() {
+        let song = |id: &str| json!({"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": id}, "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": id}]}}}]}});
+        let token = json!([{"nextContinuationData": {"continuation": "t2"}}]);
+        let first = Next { endpoint: "search", token: "t1".into(), visitor: Some("v".into()) };
+        let mut page = Page { shelves: vec![Shelf { title: "Songs".into(), items: parse_items(&song("a")), kind: Kind::List, more: None }], next: Some(first.clone()), ..Default::default() };
+        page.add(parse_part(&json!({"musicShelfContinuation": {"contents": [song("b")], "continuations": token}}), &first));
+        assert_eq!(songs(&page).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(page.next, Some(Next { token: "t2".into(), ..first.clone() }));
+        page.add(parse_part(&json!({"sectionListContinuation": {"contents": [{"musicShelfRenderer": {"title": {"runs": [{"text": "New"}]}, "contents": [song("c")]}}], "continuations": token}}), &first));
+        assert_eq!(page.shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Songs", "New"]);
+        page.add(parse_part(&json!({"musicShelfContinuation": {"continuations": token}}), &first));
+        assert_eq!((page.shelves.len(), page.next), (2, None));
+    }
+
+    /// Talks to YouTube Music.
+    #[test] #[ignore] fn feeds_and_searches_go_on() {
+        for place in [Place::Browse(crate::HOME.into(), None), Place::Search("coldplay".into(), 1), Place::Search("coldplay".into(), 3)] {
+            let mut page = open(&place).unwrap();
+            let count = |p: &Page| p.shelves.iter().map(|s| s.items.len()).sum::<usize>();
+            let (shelves, items) = (page.shelves.len(), count(&page));
+            for _ in 0..3 { if let Some(n) = page.next.clone() { page.add(more(&n).unwrap()) } }
+            println!("{place:?}: {shelves} -> {} shelves, {items} -> {} items", page.shelves.len(), count(&page));
+            assert!(count(&page) > items);
+        }
+        assert!(open(&Place::Browse(crate::EXPLORE.into(), None)).unwrap().shelves.iter().any(|s| s.more.is_some()));
     }
 
     #[test] fn queue_takes_each_song_once() {

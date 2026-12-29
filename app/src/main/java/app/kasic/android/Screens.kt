@@ -60,7 +60,7 @@ object Pages {
 /** [head] is what needs no connection: it's there while the page loads, and when it can't. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PageLoader(target: Target, head: @Composable () -> Unit = {}, content: @Composable (Page) -> Unit) {
+fun PageLoader(target: Target, head: @Composable () -> Unit = {}, content: @Composable (Page, suspend () -> Unit) -> Unit) {
     var attempt by remember(target) { mutableIntStateOf(0) }
     var page by remember(target) { mutableStateOf(Pages.cache[target]) }
     var error by remember(target) { mutableStateOf<String?>(null) }
@@ -73,11 +73,17 @@ fun PageLoader(target: Target, head: @Composable () -> Unit = {}, content: @Comp
             .onFailure { if (page == null) error = if (Downloads.isOffline(it)) friendly("network") else it.message ?: "Something went wrong" }
         refreshing = false
     }
+    val more: suspend () -> Unit = {
+        page?.let { now ->
+            val longer = withContext(Dispatchers.IO) { InnerTube.more(now) }
+            if (page === now) { Pages.cache[target] = longer; page = longer } // else it was loaded fresh meanwhile
+        }
+    }
     val p = page
     when {
         // pull down to load the page fresh (pages made on the phone have nothing to reload)
-        p != null && !target.browseId.startsWith("local:") -> PullToRefreshBox(refreshing, { refreshing = true; attempt++ }, Modifier.fillMaxSize()) { content(p) }
-        p != null -> content(p)
+        p != null && !target.browseId.startsWith("local:") -> PullToRefreshBox(refreshing, { refreshing = true; attempt++ }, Modifier.fillMaxSize()) { content(p, more) }
+        p != null -> content(p, more)
         error != null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             head()
             Column(Modifier.padding(horizontal = 16.dp, vertical = 24.dp)) {
@@ -117,9 +123,22 @@ private fun navIcon(type: String?) = when {
     else -> Ic.Explore
 }
 
+/** The end of a page that goes on: scrolling here loads the next part. */
+@Composable
+private fun LoadMore(next: Next, load: suspend () -> Unit) {
+    var failed by remember(next) { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 48.dp), Alignment.Center) {
+        if (failed) TextButton({ failed = false }) { Text("Couldn't load more. Try again", color = Paper, fontWeight = FontWeight.Bold) }
+        else {
+            LaunchedEffect(next) { try { load() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { failed = true } }
+            CircularProgressIndicator(Modifier.size(28.dp), color = Dim, strokeWidth = 2.dp)
+        }
+    }
+}
+
 /** A YouTube Music page as shelves: carousels of covers, quick-pick song grids, tracklists, and grids. */
 @Composable
-fun PageContent(source: Page, actions: Actions, showHeader: Boolean, top: LazyListScope.() -> Unit = {}) {
+fun PageContent(source: Page, actions: Actions, showHeader: Boolean, more: suspend () -> Unit, top: LazyListScope.() -> Unit = {}) {
     // an album's tracks come without art: they share the album cover
     val page = remember(source) {
         source.copy(shelves = source.shelves.map { sh -> sh.copy(items = sh.items.map {
@@ -129,14 +148,14 @@ fun PageContent(source: Page, actions: Actions, showHeader: Boolean, top: LazyLi
     }
     val pageSongs = page.shelves.filter { it.kind == ShelfKind.LIST }.flatMap { s -> s.items.filter { it.isSong } }.map { it.toSong() }
     val columns = (LocalConfiguration.current.screenWidthDp / 200).coerceAtLeast(2)
-    LazyColumn(Modifier.fillMaxSize(), state = source.scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = source.scroll.value, contentPadding = PaddingValues(bottom = 24.dp)) {
         top()
         if (showHeader) item { if (page.artist) ArtistHeader(page, pageSongs, actions) else PageHeader(page, pageSongs, actions) }
         page.shelves.forEachIndexed { s, shelf ->
             if (shelf.title.isNotBlank()) item { SectionTitle(shelf.title, first = s == 0 && !showHeader, moreOf(shelf, actions)) }
             when {
-                // genres and moods: even columns of tiles; a long list shows its first ten, the title opens the rest
-                shelf.items.all { it.color != null } -> items(shelf.items.take(if (page.shelves.size > 1) 10 else shelf.items.size).chunked(columns)) { row ->
+                // genres and moods: even columns of tiles
+                shelf.items.all { it.color != null } -> items(shelf.items.chunked(columns)) { row ->
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { MoodButton(it, Modifier.weight(1f)) { onItem(it, shelf.items, actions) } }
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
@@ -167,6 +186,7 @@ fun PageContent(source: Page, actions: Actions, showHeader: Boolean, top: LazyLi
                 }
             }
         }
+        page.next?.let { item { LoadMore(it, more) } }
     }
 }
 
@@ -295,8 +315,8 @@ private fun Avatar(account: AccountInfo?, size: Int, onClick: () -> Unit) {
 @Composable
 fun HomeScreen(actions: Actions, account: AccountInfo?, signedIn: Boolean, openAccount: () -> Unit) {
     val head = @Composable { Masthead("kasic") { SessionButton(); Avatar(account, 30, openAccount) } }
-    PageLoader(Target("FEmusic_home"), head) { page ->
-        PageContent(page, actions, showHeader = false) {
+    PageLoader(Target("FEmusic_home"), head) { page, more ->
+        PageContent(page, actions, showHeader = false, more) {
             item { head() }
             if (!signedIn) item {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -311,8 +331,8 @@ fun HomeScreen(actions: Actions, account: AccountInfo?, signedIn: Boolean, openA
 @Composable
 fun ExploreScreen(actions: Actions, signedIn: Boolean) {
     key(signedIn) {
-        PageLoader(Target("FEmusic_explore"), { Masthead("Explore") }) { page ->
-            PageContent(page, actions, showHeader = false) { item { Masthead("Explore") } }
+        PageLoader(Target("FEmusic_explore"), { Masthead("Explore") }) { page, more ->
+            PageContent(page, actions, showHeader = false, more) { item { Masthead("Explore") } }
         }
     }
 }
@@ -416,7 +436,14 @@ fun SearchScreen(s: SearchState, actions: Actions, scope: kotlinx.coroutines.Cor
             }
             s.page == null -> Text("Type a name and press search on the keyboard.", Modifier.padding(16.dp), color = Dim)
             s.page!!.shelves.isEmpty() -> Text("Nothing found for \u201C${s.searched}\u201D.", Modifier.padding(16.dp), color = Dim)
-            else -> key(s.page) { PageContent(s.page!!, actions, showHeader = false) }
+            else -> key(s.page!!.scroll) {
+                PageContent(s.page!!, actions, showHeader = false, more = {
+                    s.page?.let { now ->
+                        val longer = withContext(Dispatchers.IO) { InnerTube.more(now) }
+                        if (s.page === now) s.page = longer // else there's a newer search
+                    }
+                })
+            }
         }
     }
 }
@@ -473,7 +500,7 @@ fun LibraryScreen(actions: Actions, signedIn: Boolean, account: AccountInfo?, si
             Shortcut(Ic.Download, "Downloads") { actions.open(Target("local:downloads")) }
         }
     }
-    PageLoader(Target("FEmusic_liked_playlists"), head) { page -> PageContent(page, actions, showHeader = false) { item { head() } } }
+    PageLoader(Target("FEmusic_liked_playlists"), head) { page, more -> PageContent(page, actions, showHeader = false, more) { item { head() } } }
 }
 
 @Composable
@@ -533,7 +560,7 @@ fun BrowseScreen(target: Target, actions: Actions, back: () -> Unit) {
             IconButton(back) { Ico(Ic.Back, "Back", tint = Paper) }
         }
         if (target.browseId == "local:downloads") DownloadsScreen(actions)
-        else PageLoader(target) { page -> PageContent(page, actions, showHeader = page.title.isNotBlank()) }
+        else PageLoader(target) { page, more -> PageContent(page, actions, showHeader = page.title.isNotBlank(), more) }
     }
 }
 

@@ -332,7 +332,7 @@ impl App {
             draw(ui, logo.left_center() + vec2(22.0, 0.0), sign::LOGO, 28.0, paper());
             if menu > 150.0 { line(ui, logo.left_center() + vec2(42.0, 0.0), "Kasic", bold(23.0), paper(), 100.0) }
             ui.add_space(14.0);
-            let tab = |v: &View| match &v.place { Place::Browse(b, _) if b == HOME || b == EXPLORE => Some(v.place.clone()), Place::Library | Place::Search(_) => Some(v.place.clone()), _ => None };
+            let tab = |v: &View| match &v.place { Place::Browse(b, _) if b == HOME || b == EXPLORE => Some(v.place.clone()), Place::Library | Place::Search(..) => Some(v.place.clone()), _ => None };
             let here = self.views.iter().rev().find_map(tab);
             let page = |id: &str| Place::Browse(id.into(), None);
             for (name, place, light, full) in [("Home", page(HOME), sign::HOUSE, sign::HOUSE_FILL), ("Explore", page(EXPLORE), sign::COMPASS, sign::COMPASS_FILL), ("Library", Place::Library, sign::LIBRARY, sign::LIBRARY)] {
@@ -368,7 +368,7 @@ impl App {
                 let find = ui.add(TextEdit::singleline(&mut self.query).hint_text("Song, artist or album").desired_width(460.0_f32.min(ui.available_width() - 56.0 - (BUTTONS - 24.0) * (1.0 - aside))).margin(Margin { left: 40, right: 16, top: 9, bottom: 9 }));
                 draw(ui, find.rect.left_center() + vec2(22.0, 0.0), sign::FIND, 17.0, dim());
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::F)) { find.request_focus() }
-                if find.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.trim().is_empty() { act = Some(Act::Open(Place::Search(self.query.trim().into()))) }
+                if find.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.trim().is_empty() { act = Some(Act::Open(Place::Search(self.query.trim().into(), 0))) }
             }));
             act = act.take().or(self.page(ui));
         });
@@ -395,10 +395,21 @@ impl App {
                     // in an album or playlist the whole list plays; a song from Home or a search starts its own radio
                     let whole = match &view.place { Place::Browse(b, _) => b != HOME && b != EXPLORE, p => *p == Place::Downloads };
                     for (i, shelf) in page.shelves.iter().enumerate() {
-                        let top = match shelf.items.as_slice() { [it] if i == 0 && matches!(view.place, Place::Search(_)) => Some(it), _ => None };
+                        let top = match shelf.items.as_slice() { [it] if i == 0 && matches!(view.place, Place::Search(_, 0)) => Some(it), _ => None };
                         if let Some(it) = top { act = act.take().or(self.top_result(ui, it)); continue }
                         // an album stays one long list; songs among other things share the width
                         act = act.take().or(self.shelf(ui, shelf, (view.id, i), whole, page.shelves.len() > 1))
+                    }
+                    if page.next.is_some() {
+                        ui.add_space(24.0);
+                        ui.vertical_centered(|ui| if let Some(Err(e)) = &view.more {
+                            ui.label(e);
+                            if pill(ui, "Try again", true) { act = Some(Act::More) }
+                        } else {
+                            // asked for a little before it's scrolled to
+                            let near = ui.clip_rect().expand(600.0).intersects(ui.spinner().rect);
+                            if near && view.more.is_none() && act.is_none() { act = Some(Act::More) }
+                        });
                     }
                 }
             }
@@ -456,7 +467,7 @@ impl App {
             ui.add_space(22.0);
             let (rect, _) = ui.allocate_exact_size(vec2(wide, 38.0), Sense::hover());
             ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, rule()));
-            line(ui, rect.left_center(), &shelf.title, bold(21.0), paper(), wide - if wide < 400.0 { 90.0 } else { 200.0 });
+            line(ui, rect.left_center(), &shelf.title, bold(21.0), paper(), wide - if wide < 400.0 { 90.0 } else if shelf.more.is_some() { 290.0 } else { 200.0 });
             {
                 // a child of its own: it must not move what comes below
                 let ui = &mut ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
@@ -467,6 +478,7 @@ impl App {
                     if wide >= 400.0 { ui.label(RichText::new(format!("{:02}/{pages:02}", at + 1)).monospace().size(12.0).color(dim())); ui.add_space(8.0); }
                 }
                 if shelf.kind == Kind::Mix && wide >= 400.0 && pill(ui, "Play all", false) { act = Some(Act::Play(songs(), 0)) }
+                if let Some((id, params)) = &shelf.more && wide >= 400.0 && pill(ui, "See all", false) { act = Some(Act::Open(Place::Browse(id.clone(), params.clone()))) }
             }
             ui.data_mut(|d| d.insert_temp(key, at));
             ui.add_space(6.0);

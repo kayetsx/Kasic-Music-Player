@@ -28,17 +28,21 @@ const EXPLORE: &str = "FEmusic_explore";
 
 /// What background work sends back. The number says what it was for: answers to something the listener has left are dropped.
 enum Msg {
-    Page(u64, Res<Page>), Audio(u64, Res<(player::Sound, Duration)>), Radio(u64, Res<Vec<Song>>), Lyrics(u64, Option<Lyrics>),
+    Page(u64, Res<Page>), More(u64, Res<Page>), Audio(u64, Res<(player::Sound, Duration)>), Radio(u64, Res<Vec<Song>>), Lyrics(u64, Option<Lyrics>),
     Extra(u64, lyrics::Extra, Res<Vec<lyrics::Line>>), Liked(u64, Option<bool>), Sent(Vec<String>), Invited(String), Karaoke(Res<()>), Ended(String), Chords(u64, Res<Vec<(Duration, chords::Chord)>>), Saved(Song, Res<Duration>), Name(Option<String>), Notice(String), Outputs(Vec<String>), Key(souvlaki::MediaControlEvent),
 }
 
 /// What a click asks for.
 enum Act {
-    Open(Place), Play(Vec<Song>, usize), Jump(usize), Next(Song), Queue(Song), Toggle, Skip, Back, Seek(Duration), Shuffle, Leave, Forward, Reload,
+    Open(Place), Play(Vec<Song>, usize), Jump(usize), Next(Song), Queue(Song), Toggle, Skip, Back, Seek(Duration), Shuffle, Leave, Forward, Reload, More,
     Like, Download(Vec<Song>), Delete(String), SignIn, Sing, SignOut,
 }
 
-struct View { place: Place, id: u64, page: Option<Res<Page>> }
+struct View {
+    place: Place, id: u64, page: Option<Res<Page>>,
+    /// the page's next part: on its way, or why it didn't come
+    more: Option<Res<()>>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Side { Queue, Lyrics, Together }
@@ -203,7 +207,7 @@ impl App {
         let id = self.id();
         self.ahead.clear();
         if self.views.len() >= 50 { self.views.remove(0); }
-        self.views.push(View { place: place.clone(), id, page: None });
+        self.views.push(View { place: place.clone(), id, page: None, more: None });
         if place == Place::Downloads { self.list_downloads() } else { self.work(move || Msg::Page(id, yt::open(&place))) }
     }
 
@@ -225,7 +229,7 @@ impl App {
         let mut subtitle = format!("{songs} {} on this PC", if songs == 1 { "song" } else { "songs" });
         if !self.saved.getting.is_empty() { subtitle += &format!(" • {} downloading", self.saved.getting.len()) }
         let items: Vec<Item> = self.saved.downloads.iter().rev().map(|(s, _)| Item { title: s.title.clone(), subtitle: s.artist.clone(), artist: Some(s.artist.clone()), thumb: s.thumb.clone(), video_id: Some(s.id.clone()), ..Default::default() }).collect();
-        let shelves = if items.is_empty() { vec![] } else { vec![Shelf { title: String::new(), items, kind: Kind::List }] };
+        let shelves = if items.is_empty() { vec![] } else { vec![Shelf { title: String::new(), items, kind: Kind::List, more: None }] };
         let page = Page { title: "Downloads".into(), subtitle, shelves, ..Default::default() };
         for v in self.views.iter_mut().chain(&mut self.ahead).filter(|v| v.place == Place::Downloads) { v.page = Some(Ok(page.clone())) }
     }
@@ -320,6 +324,11 @@ impl App {
             Act::Forward => self.views.extend(self.ahead.pop()),
             Act::Shuffle => if self.at + 1 < self.queue.len() { shuffle(&mut self.queue[self.at + 1..]) },
             Act::Reload => { self.art.retry(); if let Some(v) = self.views.pop() { self.open(v.place) } }
+            Act::More => if let Some(v) = self.views.last_mut() && let Some(Ok(Page { next: Some(next), .. })) = &v.page {
+                let (id, next) = (v.id, next.clone());
+                v.more = Some(Ok(()));
+                self.work(move || Msg::More(id, yt::more(&next)));
+            },
             Act::Play(songs, at) => { self.queue_id = self.id(); self.radio.clear(); (self.queue, self.at) = (songs, at); self.start() }
             Act::Jump(at) => { self.at = at; self.start() }
             Act::Next(s) if !self.queue.is_empty() => { self.tell(format!("Plays next: {}", s.title)); self.radio.remove(&s.id); self.queue.insert(self.at + 1, s) }
@@ -363,6 +372,9 @@ impl App {
     fn receive(&mut self, msg: Msg) {
         match msg {
             Msg::Page(id, page) => if let Some(v) = self.views.iter_mut().find(|v| v.id == id) { v.page = Some(if self.saved.clean { page.map(Page::clean) } else { page }) },
+            Msg::More(id, part) => if let Some(v) = self.views.iter_mut().chain(&mut self.ahead).find(|v| v.id == id) {
+                v.more = part.map(|p| if let Some(Ok(page)) = &mut v.page { page.add(if self.saved.clean { p.clean() } else { p }) }).err().map(Err);
+            },
             Msg::Audio(id, song) if id == self.song_id => {
                 self.loading = false;
                 // YouTube won't play it: a queue goes on without it. Not when nothing would play
@@ -724,7 +736,7 @@ mod tests {
         let found = crate::lyrics::fetch(&song, Duration::from_secs(202)).unwrap();
         assert!(found.lines.iter().any(|l| l.words.len() > 2) && found.credit.len() == 2, "{:?}", found.credit);
         assert!(yt::radio(SONG).unwrap().len() > 10);
-        let page = yt::open(&yt::Place::Search("eminem without me".into())).unwrap();
+        let page = yt::open(&yt::Place::Search("eminem without me".into(), 0)).unwrap();
         let count = |p: &yt::Page| p.shelves.iter().flat_map(|s| &s.items).filter(|i| i.explicit && i.song().is_some()).count();
         assert!(count(&page) > 0 && count(&page.clone().clean()) == 0);
         assert!(!yt::open(&yt::Place::Browse(crate::HOME.into(), None)).unwrap().shelves.is_empty());

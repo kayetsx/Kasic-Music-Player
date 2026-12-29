@@ -13,8 +13,8 @@ android {
         applicationId = "app.kasic.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.3"
+        versionCode = 9
+        versionName = "0.5.4"
         // karaoke's model runner is native code: only what phones need
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
