@@ -80,7 +80,6 @@ pub fn passing(e: &str) -> bool { e == OFFLINE || e == BOT_CHECK }
 /// What went wrong, in words for the listener.
 fn plain(e: ureq::Error) -> String {
     match e {
-        ureq::Error::StatusCode(401) if account::signed_in() => "Your sign-in has expired. Sign out and in again.".into(),
         ureq::Error::StatusCode(429) => BOT_CHECK.into(),
         ureq::Error::StatusCode(c) => format!("YouTube Music answered {c}."),
         _ => OFFLINE.into(),
@@ -97,11 +96,23 @@ fn post(endpoint: &str, mut body: Value) -> Res<Value> {
         .header("User-Agent", FIREFOX).header("Origin", ORIGIN).header("Referer", "https://music.youtube.com/")
         .header("X-YouTube-Client-Name", "67").header("X-YouTube-Client-Version", WEB_VERSION);
     for (k, v) in &auth { request = request.header(*k, v) }
-    let mut reply = request.send_json(body).map_err(plain)?;
-    if let Some((_, sent)) = auth.first() {
+    let sent = auth.first().map(|(_, cookies)| cookies);
+    let mut reply = request.send_json(body).map_err(|e| {
+        if let (ureq::Error::StatusCode(401), Some(sent)) = (&e, sent) { account::refused(sent) }
+        plain(e)
+    })?;
+    if let Some(sent) = sent {
         account::absorb(sent, &reply.headers().get_all("set-cookie").iter().filter_map(|v| Some(v.to_str().ok()?.to_string())).collect::<Vec<_>>());
     }
-    reply.body_mut().with_config().limit(32 << 20).read_json().map_err(plain)
+    let json = reply.body_mut().with_config().limit(32 << 20).read_json().map_err(plain)?;
+    if let Some(sent) = sent.filter(|_| to_guest(&json)) { account::refused(sent) }
+    Ok(json)
+}
+
+/// Whether YouTube took the request for a guest's. A sign-in it no longer accepts gets this, not an error.
+fn to_guest(json: &Value) -> bool {
+    json["responseContext"]["serviceTrackingParams"].as_array().into_iter().flatten().filter_map(|s| s["params"].as_array()).flatten()
+        .any(|p| p["key"] == "logged_in" && p["value"] == "0")
 }
 
 pub fn open(place: &Place) -> Res<Page> {
@@ -520,6 +531,10 @@ mod tests {
     fn reply(s: &str) -> Value { serde_json::from_str(s).unwrap() }
     fn songs(p: &Page) -> Vec<Song> { p.shelves.iter().find(|s| s.kind == Kind::List).unwrap().items.iter().filter_map(Item::song).collect() }
 
+    #[test] fn an_ended_sign_in_is_answered_as_a_guest() {
+        let answer = |v: &str| json!({"responseContext": {"serviceTrackingParams": [{"service": "CSI"}, {"service": "GFEEDBACK", "params": [{"key": "x", "value": "0"}, {"key": "logged_in", "value": v}]}]}});
+        assert!(to_guest(&answer("0")) && !to_guest(&answer("1")) && !to_guest(&json!({})));
+    }
     #[test] fn album() {
         let page = parse_page(&reply(include_str!("../../app/src/test/resources/album.json")));
         assert!(page.title.starts_with("Abbey Road"));

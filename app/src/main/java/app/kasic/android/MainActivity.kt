@@ -192,6 +192,7 @@ fun App(controller: MediaController?) {
         controller?.addListener(listener)
         onDispose { controller?.removeListener(listener) }
     }
+    LaunchedEffect(Account.ended) { if (Account.ended) { signedIn = false; status = "Google ended your sign-in. Sign in again from Library." } }
     LaunchedEffect(signedIn) {
         Likes.send()
         account = if (signedIn) withContext(Dispatchers.IO) { runCatching { InnerTube.account() }.getOrNull() } else null
@@ -838,6 +839,7 @@ private fun newerVersion(context: android.content.Context): String? = runCatchin
 
 /** What this version brings, shown once after an update. Rewrite for every release. */
 private val NEWS = listOf(
+    "Your account" to "If Google ends your sign-in, Kasic says so and lets you sign in again, instead of looking signed in.",
     "Home goes on" to "Keep scrolling: Home now loads everything YouTube Music has for you, not only the first part.",
     "Search" to "Songs, Artists, Albums and Playlists keep loading more results as you scroll.",
     "Explore" to "All moods and genres are there at once.",

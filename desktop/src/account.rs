@@ -1,9 +1,13 @@
 //! The signed-in Google account: its youtube.com cookies, kept on this PC only. Ported from the Android app's Account.kt.
 use crate::store;
-use std::{ptr, sync::{LazyLock, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+use std::{ptr, sync::{LazyLock, Mutex, atomic::{AtomicBool, Ordering::SeqCst}}, time::{SystemTime, UNIX_EPOCH}};
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA1_ALG_HANDLE, BCryptHash};
 
 static COOKIES: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(store::load_account()));
+/// Google ended the sign-in: YouTube answers as if to a guest. Not saved, so the next start tries the sign-in again.
+static ENDED: AtomicBool = AtomicBool::new(false);
+/// ENDED is news the listener hasn't seen.
+static NEWS: AtomicBool = AtomicBool::new(false);
 
 pub const LOGIN: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F";
 
@@ -11,22 +15,34 @@ fn pairs(cookies: &str) -> Vec<(&str, &str)> { cookies.split(';').filter_map(|c|
 fn get<'a>(cookies: &'a str, name: &str) -> Option<&'a str> { pairs(cookies).into_iter().find(|(k, _)| *k == name).map(|(_, v)| v) }
 fn valid(cookies: &str) -> bool { get(cookies, "SAPISID").or(get(cookies, "__Secure-3PAPISID")).is_some() }
 
-pub fn signed_in() -> bool { valid(&COOKIES.lock().unwrap()) }
+pub fn signed_in() -> bool { !ENDED.load(SeqCst) && valid(&COOKIES.lock().unwrap()) }
+
+/// `sent` is the cookies the refused request went out with: a late reply must not end a newer sign-in.
+pub fn refused(sent: &str) {
+    let c = COOKIES.lock().unwrap();
+    if valid(&c) && same(&c, sent) && !ENDED.swap(true, SeqCst) { NEWS.store(true, SeqCst) }
+}
+fn same(a: &str, b: &str) -> bool { let id = |c| get(c, "SAPISID").or(get(c, "__Secure-3PAPISID")); id(a) == id(b) }
+
+/// True once after the sign-in ended.
+pub fn just_ended() -> bool { NEWS.swap(false, SeqCst) }
 
 /// True when these cookies are a sign-in.
 pub fn sign_in(cookies: String) -> bool {
     if !valid(&cookies) { return false }
     store::save_account(&cookies);
-    *COOKIES.lock().unwrap() = cookies;
+    let mut c = COOKIES.lock().unwrap();
+    *c = cookies;
+    ENDED.store(false, SeqCst);
     true
 }
 
-pub fn sign_out() { let mut c = COOKIES.lock().unwrap(); c.clear(); store::save_account(""); }
+pub fn sign_out() { let mut c = COOKIES.lock().unwrap(); c.clear(); ENDED.store(false, SeqCst); store::save_account(""); }
 
 /// Cookie and SAPISIDHASH headers for a request from `origin` (as yt-dlp builds them); none when signed out.
 pub fn headers(origin: &str) -> Vec<(&'static str, String)> {
     let c = COOKIES.lock().unwrap();
-    if !valid(&c) { return vec![] }
+    if ENDED.load(SeqCst) || !valid(&c) { return vec![] }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     vec![("Cookie", c.clone()), ("Authorization", authorization(&c, now, origin)), ("X-Goog-AuthUser", "0".into()), ("X-Origin", origin.into())]
 }
@@ -41,7 +57,7 @@ fn authorization(cookies: &str, now: u64, origin: &str) -> String {
 /// a reply that arrives after signing out, or into another account, changes nothing.
 pub fn absorb(sent: &str, set: &[String]) {
     let mut c = COOKIES.lock().unwrap();
-    if set.is_empty() || !valid(&c) || get(&c, "SAPISID") != get(sent, "SAPISID") { return }
+    if set.is_empty() || ENDED.load(SeqCst) || !valid(&c) || !same(&c, sent) { return }
     let new = merged(&c, set);
     if new != *c { store::save_account(&new); *c = new }
 }
@@ -69,6 +85,9 @@ mod tests {
         assert_eq!(authorization("a=1; SAPISID=x", 5, "o"), format!("SAPISIDHASH 5_{}", sha1("5 x o")));
         assert_eq!(authorization("__Secure-3PAPISID=y", 5, "o").matches("5_").count(), 2);
         assert!(!valid("SID=1") && valid("SID=1; SAPISID=a=b") && get("SAPISID=a=b", "SAPISID") == Some("a=b"));
+    }
+    #[test] fn a_late_reply_is_not_about_a_new_sign_in() {
+        assert!(same("SAPISID=x; SIDCC=1", "SIDCC=2; SAPISID=x") && !same("SAPISID=x", "SAPISID=y") && !same("__Secure-3PAPISID=x", "__Secure-3PAPISID=y"));
     }
     #[test] fn keeps_rotated_cookies() {
         let set = ["SIDCC=new; path=/; secure".to_string(), "X=EXPIRED".into(), "Y=; path=/".into(), "Z=9".into()];

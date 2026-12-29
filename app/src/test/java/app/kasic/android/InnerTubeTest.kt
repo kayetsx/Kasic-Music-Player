@@ -11,6 +11,12 @@ import org.junit.Test
 class InnerTubeTest {
     private fun reply(name: String) = JSONObject(javaClass.getResource("/$name.json")!!.readText())
 
+    @Test fun anEndedSignInIsAnsweredAsAGuest() {
+        fun answer(v: String) = org.json.JSONObject("""{"responseContext":{"serviceTrackingParams":[{"service":"CSI"},{"service":"GFEEDBACK","params":[{"key":"x","value":"0"},{"key":"logged_in","value":"$v"}]}]}}""")
+        assertTrue(InnerTube.toGuest(answer("0")))
+        assertTrue(!InnerTube.toGuest(answer("1")) && !InnerTube.toGuest(org.json.JSONObject()))
+    }
+
     @Test fun album() {
         val page = InnerTube.parsePage(reply("album"))
         assertTrue(page.title, page.title.startsWith("Abbey Road"))

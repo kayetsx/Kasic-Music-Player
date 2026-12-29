@@ -58,9 +58,18 @@ object InnerTube {
         http.newCall(req).execute().use { r ->
             Account.absorb(r.headers("Set-Cookie"))
             val text = r.body?.string() ?: ""
+            if (r.code == 401) Account.refused(req.header("Cookie"))
             if (!r.isSuccessful) error("YouTube Music answered ${r.code}")
-            return JSONObject(text)
+            return JSONObject(text).also { if (toGuest(it)) Account.refused(req.header("Cookie")) }
         }
+    }
+
+    /** Whether YouTube took the request for a guest's. A sign-in it no longer accepts gets this, not an error. */
+    internal fun toGuest(json: JSONObject): Boolean {
+        val services = json.optJSONObject("responseContext")?.optJSONArray("serviceTrackingParams") ?: return false
+        return (0 until services.length()).mapNotNull { services.optJSONObject(it)?.optJSONArray("params") }
+            .flatMap { p -> (0 until p.length()).mapNotNull { p.optJSONObject(it) } }
+            .any { it.optString("key") == "logged_in" && it.optString("value") == "0" }
     }
 
     fun browse(t: Target): Page {

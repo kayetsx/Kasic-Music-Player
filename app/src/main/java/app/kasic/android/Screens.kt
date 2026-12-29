@@ -587,14 +587,16 @@ fun SignInScreen(onDone: (Boolean) -> Unit) {
                         override fun onPageFinished(view: WebView, url: String) {
                             if (!url.startsWith("https://music.youtube.com")) return
                             val cookies = CookieManager.getInstance().getCookie("https://music.youtube.com") ?: return
-                            Account.cookies = cookies
-                            if (Account.signedIn) onDone(true)
+                            if (Account.signIn(cookies)) onDone(true)
                         }
                     }
-                    loadUrl(LOGIN_URL)
+                    // what an ended sign-in left behind would pass for a new one
+                    CookieManager.getInstance().removeAllCookies { loadUrl(LOGIN_URL) }
                 }
             },
             modifier = Modifier.fillMaxSize(),
+            // left running, the page goes on renewing cookies, and the ones kept here go stale
+            onRelease = { it.destroy() },
         )
     }
 }

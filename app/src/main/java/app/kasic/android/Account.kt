@@ -3,6 +3,9 @@ package app.kasic.android
 import android.content.Context
 import android.content.SharedPreferences
 import android.webkit.CookieManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.security.MessageDigest
 
 /** The signed-in Google account: its youtube.com cookies, kept on this phone only. */
@@ -18,13 +21,32 @@ object Account {
         get() = prefs.getString("cookies", "") ?: ""
         set(value) = prefs.edit().putString("cookies", value).apply()
 
-    private fun cookieMap(): Map<String, String> = cookies.split(";").mapNotNull {
+    /** Google ended the sign-in: YouTube answers as if to a guest. Not saved, so the next start tries the sign-in again. */
+    var ended by mutableStateOf(false)
+        private set
+
+    @Synchronized
+    fun signIn(new: String): Boolean {
+        cookies = new
+        ended = false
+        return signedIn
+    }
+
+    /** [sent] is the cookies the refused request went out with: a late reply must not end a newer sign-in. */
+    @Synchronized
+    fun refused(sent: String?) {
+        if (sent != null && signedIn && sapisid(sent) == sapisid(cookies)) ended = true
+    }
+
+    private fun sapisid(cookies: String) = cookieMap(cookies).let { it["SAPISID"] ?: it["__Secure-3PAPISID"] }
+
+    private fun cookieMap(cookies: String = this.cookies): Map<String, String> = cookies.split(";").mapNotNull {
         val p = it.trim().split("=", limit = 2)
         if (p.size == 2 && p[0].isNotEmpty()) p[0] to p[1] else null
     }.toMap()
 
     val signedIn: Boolean
-        get() = cookieMap().let { "SAPISID" in it || "__Secure-3PAPISID" in it }
+        get() = !ended && sapisid(cookies) != null
 
     /** Cookie and SAPISIDHASH headers for an InnerTube request from [origin] (as yt-dlp builds them); empty when signed out. */
     fun authHeaders(origin: String): Map<String, String> {
@@ -54,6 +76,7 @@ object Account {
     @Synchronized
     fun signOut() {
         cookies = ""
+        ended = false
         CookieManager.getInstance().removeAllCookies(null)
     }
 

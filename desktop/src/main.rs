@@ -370,6 +370,7 @@ impl App {
     fn fresh(&mut self) { self.views.clear(); self.open(Place::Library) }
 
     fn receive(&mut self, msg: Msg) {
+        if account::just_ended() { self.account = None; self.tell("Google ended your sign-in. Sign in again.") }
         match msg {
             Msg::Page(id, page) => if let Some(v) = self.views.iter_mut().find(|v| v.id == id) { v.page = Some(if self.saved.clean { page.map(Page::clean) } else { page }) },
             Msg::More(id, part) => if let Some(v) = self.views.iter_mut().chain(&mut self.ahead).find(|v| v.id == id) {
